@@ -44,15 +44,21 @@ overridden here.
 
 ## Dev commands
 
-Rust is installed at `%USERPROFILE%\.cargo\bin` (not always on PATH in non-login shells);
-`pnpm install` is already done.
+Rust is at `%USERPROFILE%\.cargo\bin`; `pnpm install` is already done. On this Windows
+machine, dot-source `scripts\cargo-env.ps1` before any cargo/tauri command — it puts
+cargo and the project-local NASM (`.tools/nasm-2.16.03`, needed by `russh` ->
+`aws-lc-sys`) on PATH, points TEMP/TMP at `.build-tmp` (MSVC `lib.exe` otherwise fails
+with LNK1104), and disables dev debuginfo (`CARGO_PROFILE_DEV_DEBUG=false`, otherwise
+`cl.exe` fails with D8050 on the long target path).
 
 ```powershell
 pnpm check                      # svelte-check
 pnpm test                       # vitest
 pnpm lint
-cd src-tauri; cargo test        # Rust core
-cd src-tauri; cargo clippy --all-targets -- -D warnings
+. .\scripts\cargo-env.ps1
+cargo check --manifest-path src-tauri\Cargo.toml   # verified green 2026-12-19
+cargo test --manifest-path src-tauri\Cargo.toml
+cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings
 pnpm tauri dev                  # run desktop app (needs WebView2 + MSVC toolchain)
 ```
 

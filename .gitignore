@@ -64,6 +64,10 @@ vite.config.js.timestamp-*
 .env
 .env.*
 !.env.example
+# Project-local build tools (e.g. NASM for aws-lc-sys on Windows)
+.tools/
+# Project-local temp dir for MSVC link/lib under restrictive temp policies
+.build-tmp/
 # Tauri updater minisign private key (the PUBLIC key stays in tauri.conf.json).
 # Generated as a .key file by `tauri signer generate`; keep it out of git.
 *.key
