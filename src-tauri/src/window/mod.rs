@@ -49,11 +49,35 @@ pub fn show_window(app: &AppHandle) {
     let show_in_dock = state_show_in_dock(app);
     crate::platform::dock::apply_dock_policy(app, true, show_in_dock);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        if let Err(e) = window.show() {
+        #[cfg(target_os = "windows")]
+        let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+        #[cfg(not(target_os = "windows"))]
+        let hwnd = 0isize;
+        let visible_before = window.is_visible().unwrap_or(false);
+        let show_result = window.show();
+        let focus_result = window.set_focus();
+        let visible_after = window.is_visible().unwrap_or(false);
+        tracing::info!(
+            label = window.label(),
+            hwnd,
+            visible_before,
+            visible_after,
+            show_ok = show_result.is_ok(),
+            focus_ok = focus_result.is_ok(),
+            "main window show attempted"
+        );
+        if let Err(e) = show_result {
             tracing::error!(error = %e, "failed to show main window");
         }
-        if let Err(e) = window.set_focus() {
+        if let Err(e) = focus_result {
             tracing::error!(error = %e, "failed to focus main window");
+        }
+        // Agent Portal: the launcher window is the primary UI, so keep it in
+        // the taskbar on Windows/Linux even though upstream defaults to a
+        // tray-only app (`showInDock: false`) that hides the taskbar entry.
+        #[cfg(not(target_os = "macos"))]
+        if let Err(e) = window.set_skip_taskbar(false) {
+            tracing::error!(error = %e, "failed to show main window in taskbar");
         }
     } else {
         tracing::warn!("main window not found; cannot show");

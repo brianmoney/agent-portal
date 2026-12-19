@@ -208,6 +208,15 @@ Findings that changed the plan:
   `Set-ExecutionPolicy -Scope Process Bypass` to dot-source it.
 - `index.html`/window/tray strings still say "Tunnel Pilot" in places (tray tooltip,
   startup log, About item); product naming pass can come with the M1 UI work.
+- **Opening `http://localhost:1420/` in a browser is not the app.** That is the Vite dev
+  server URL; upstream's bundle treats any plain browser as `tunnel-pilot-cli --web` and
+  shows its admin-password login. Agent Portal is desktop-only, so `main.ts` now mounts a
+  "Agent Portal is a desktop app" notice in browsers instead of the web login. The real
+  UI is the native window `pnpm tauri dev` opens.
+- Upstream's default `showInDock: false` made `show_window` set the Windows taskbar
+  skip flag, so the native window could be missing from the taskbar (tray-only app
+  design). `show_window` now clears `skip_taskbar` on Windows/Linux — the launcher window
+  belongs in the taskbar.
 
 ## 9. Android future (constraints to honour now)
 

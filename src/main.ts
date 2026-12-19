@@ -3,6 +3,7 @@ import { mount } from "svelte";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import App from "./App.svelte";
 import TrayPopover from "./lib/components/TrayPopover.svelte";
+import DesktopOnlyNotice from "./lib/components/DesktopOnlyNotice.svelte";
 import { hydrateAll, subscribeEvents } from "./lib/hydrate";
 import { isWeb } from "./lib/runtime";
 import { initTheme } from "./lib/ui/theme";
@@ -14,15 +15,11 @@ if (!target) {
 
 initTheme();
 
-// Web mode (spec 02 §10): served by `tunnel-pilot-cli daemon --web` to a plain
-// browser. No webview window, tray popover or Tauri API: the web shell (lazy
-// chunk, so the desktop bundle never parses it) gates the app behind sign-in
-// and owns the subscribe → hydrate boot below.
+// Plain browser (e.g. the Vite dev server URL opened in Chrome): Agent Portal
+// is desktop-only, so never mount the upstream web-mode admin login here. We
+// show a notice pointing at the native app window instead (PLAN.md §1).
 if (isWeb) {
-  document.title = `Tunnel Pilot · ${location.hostname}`;
-  void import("./WebRoot.svelte").then(({ default: WebRoot }) => {
-    mount(WebRoot, { target });
-  });
+  mount(DesktopOnlyNotice, { target });
 } else {
   bootDesktop(target);
 }
