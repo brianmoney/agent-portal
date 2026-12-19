@@ -13,6 +13,7 @@
   import ToastHost from "./lib/components/ui/ToastHost.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import InsecureHttpNotice from "./lib/components/InsecureHttpNotice.svelte";
+  import AgentsView from "./lib/routes/AgentsView.svelte";
   import ConnectionsView from "./lib/routes/ConnectionsView.svelte";
   import LogsView from "./lib/routes/LogsView.svelte";
   import SettingsView from "./lib/routes/SettingsView.svelte";
@@ -43,9 +44,10 @@
 
   const NAV: {
     id: ViewId;
-    icon: "plug" | "activity" | "settings";
+    icon: "monitor" | "plug" | "activity" | "settings";
     label: string;
   }[] = [
+    { id: "agents", icon: "monitor", label: "Agents" },
     { id: "connections", icon: "plug", label: "Connections" },
     { id: "activity", icon: "activity", label: "Activity" },
     { id: "settings", icon: "settings", label: "Settings" },
@@ -67,11 +69,14 @@
       requestAddForm();
     } else if (e.key === "1") {
       e.preventDefault();
-      activeView.set("connections");
+      activeView.set("agents");
     } else if (e.key === "2") {
       e.preventDefault();
+      activeView.set("connections");
+    } else if (e.key === "3") {
+      e.preventDefault();
       activeView.set("activity");
-    } else if (e.key === "3" || e.key === ",") {
+    } else if (e.key === "4" || e.key === ",") {
       e.preventDefault();
       activeView.set("settings");
     }
@@ -87,7 +92,7 @@
     <!-- macOS: custom transparent titlebar = drag region; native traffic lights
          sit at the left, so pad the title clear of them (spec §3). -->
     <div class="titlebar" data-tauri-drag-region>
-      <span class="app-name" data-tauri-drag-region>Tunnel Pilot</span>
+      <span class="app-name" data-tauri-drag-region>Agent Portal</span>
     </div>
   {/if}
 
@@ -145,7 +150,9 @@
       <div class="view-host">
         {#key $activeView}
           <div class="view-wrap" in:fade={{ duration: fadeMs }}>
-            {#if $activeView === "connections"}
+            {#if $activeView === "agents"}
+              <AgentsView />
+            {:else if $activeView === "connections"}
               <ConnectionsView />
             {:else if $activeView === "activity"}
               <LogsView />

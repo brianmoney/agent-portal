@@ -38,7 +38,7 @@ tauri-build = { version = "2", features = [], optional = true }
 # PNG icon at runtime for the tray.
 # Optional behind the `gui` feature (default on). `--no-default-features`
 # builds the headless CLI/daemon binary with no Tauri, WebKit or GTK linked.
-tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"], optional = true }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api", "unstable"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

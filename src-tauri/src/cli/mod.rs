@@ -34,7 +34,7 @@ use crate::error::AppError;
 /// Bundle identifier — MUST match `tauri.conf.json`'s `identifier`, because the
 /// CLI resolves the socket path *without* a Tauri context (there is no
 /// `AppHandle` in the client process). A drift test pins the two together.
-pub const IDENTIFIER: &str = "com.kalfian.tunnelpilot";
+pub const IDENTIFIER: &str = "com.brianmoney.agentportal";
 
 /// Sub-directory of the app config dir holding the control socket.
 pub const SOCKET_DIR: &str = "cli";

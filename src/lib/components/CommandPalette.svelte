@@ -255,10 +255,18 @@
       ];
     }),
     {
+      id: "action:go-agents",
+      title: "Go to Agents",
+      icon: "monitor",
+      hint: "⌘1",
+      haystack: "go agents launcher canvas",
+      run: () => activeView.set("agents"),
+    },
+    {
       id: "action:go-connections",
       title: "Go to Connections",
       icon: "plug",
-      hint: "⌘1",
+      hint: "⌘2",
       haystack: "go connections tunnels list",
       run: () => activeView.set("connections"),
     },
@@ -266,7 +274,7 @@
       id: "action:go-activity",
       title: "Go to Activity",
       icon: "activity",
-      hint: "⌘2",
+      hint: "⌘3",
       haystack: "go activity logs",
       run: () => activeView.set("activity"),
     },

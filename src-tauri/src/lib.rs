@@ -37,6 +37,8 @@ pub mod web;
 // updater. `--no-default-features` builds the CLI-only binary without them
 // (spec 03 §21).
 #[cfg(feature = "gui")]
+pub mod canvas;
+#[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]
 pub mod tray;
@@ -161,6 +163,11 @@ pub fn run() {
             crate::commands::cli_shim::cli_shim_status,
             crate::commands::cli_shim::install_cli_shim,
             crate::commands::cli_shim::uninstall_cli_shim,
+            // Canvas host (spike, desktop-only)
+            crate::canvas::canvas_open,
+            crate::canvas::canvas_set_bounds,
+            crate::canvas::canvas_navigate,
+            crate::canvas::canvas_close,
         ])
         .setup(|app| {
             // The log ring buffer must exist BEFORE tracing init so the layer

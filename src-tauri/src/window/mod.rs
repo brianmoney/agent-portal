@@ -49,8 +49,12 @@ pub fn show_window(app: &AppHandle) {
     let show_in_dock = state_show_in_dock(app);
     crate::platform::dock::apply_dock_policy(app, true, show_in_dock);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.show();
-        let _ = window.set_focus();
+        if let Err(e) = window.show() {
+            tracing::error!(error = %e, "failed to show main window");
+        }
+        if let Err(e) = window.set_focus() {
+            tracing::error!(error = %e, "failed to focus main window");
+        }
     } else {
         tracing::warn!("main window not found; cannot show");
     }

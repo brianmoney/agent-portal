@@ -15,6 +15,7 @@ import { invoke } from "./transport";
 import type {
   AppSettings,
   AppSnapshot,
+  CanvasBounds,
   CliShimStatus,
   ForwardConfig,
   ForwardInput,
@@ -224,3 +225,22 @@ export const installCliShim = (target?: ShimTarget): Promise<CliShimStatus> =>
 
 export const uninstallCliShim = (): Promise<CliShimStatus> =>
   invoke("uninstall_cli_shim");
+
+// --- Canvas host (desktop-only spike; not available in web mode) ---
+
+/** Open the single spike canvas webview on a loopback agent URL. */
+export const canvasOpen = (url: string, bounds: CanvasBounds): Promise<void> =>
+  invoke("canvas_open", { url, ...bounds });
+
+export const canvasSetBounds = (bounds: CanvasBounds): Promise<void> =>
+  invoke("canvas_set_bounds", {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+  });
+
+export const canvasNavigate = (url: string): Promise<void> =>
+  invoke("canvas_navigate", { url });
+
+export const canvasClose = (): Promise<void> => invoke("canvas_close");

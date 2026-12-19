@@ -156,7 +156,60 @@ Out:
   silently broken canvas.
 - Existing tunnel features and config remain intact.
 
-## 8. Android future (constraints to honour now)
+## 8. Spike results (2026-12-19)
+
+Implemented and compiled:
+
+- `src-tauri/src/canvas/mod.rs` — spike canvas host: Tauri child webview
+  (`Window::add_child`, requires the `unstable` Cargo feature on `tauri`), loopback-only
+  URL validation, `canvas_open` / `canvas_set_bounds` / `canvas_navigate` /
+  `canvas_close` commands; `on_page_load` and `on_navigation` hooks log page loads and
+  block non-loopback navigation.
+- `src-tauri/capabilities/default.json` now scopes the capability to `webviews: ["main"]`
+  instead of `windows: ["main"]`, so the agent child webview gets no portal IPC access.
+- `src/lib/canvas.ts` — `CanvasHost` interface (open / setBounds / navigate / close),
+  desktop implementation over the commands, `null` in web mode. This is the seam the
+  future Android WebView host implements.
+- `src/lib/routes/AgentsView.svelte` — spike Agents view (landing tab, `⌘1`):
+  manual loopback URL field, Open/Reload/Close, bounds tracking with `ResizeObserver`.
+- `src/lib/ui/view.ts`, `App.svelte`, `CommandPalette.svelte` — Agents added as the
+  landing view; Connections `⌘2`, Activity `⌘3`, Settings `⌘4` / `⌘,`.
+- `src/lib/ipc.ts`, `src/lib/types.ts` — `CanvasBounds` + typed command wrappers.
+
+Verified in this session:
+
+- `pnpm check`, `pnpm test`, `pnpm lint`, `pnpm build`, `cargo check` green.
+- `cargo test` currently fails in this environment before running any test:
+  the test harness exits `0xc0000139` (STATUS_ENTRYPOINT_NOT_FOUND). Not diagnosed yet;
+  does not affect `cargo check`/`pnpm tauri dev`. Re-check before hardening.
+
+**Not yet verified — interactive UI run.** Tool-launched processes on this machine run
+on a non-interactive window station (`W\D`), so the app window created by a shell here
+is never shown on the user's desktop and WebView2 does not instantiate for it. Launching
+via a scheduled task / `explorer.exe` did not change that. The child-webview canvas,
+DSH/OpenCode sign-in and cookie persistence across restart therefore still need one
+manual interactive run: `pnpm tauri dev` from a terminal on the desktop, open the Agents
+tab, enter the loopback URL, click "Open in canvas". The dummy cookie-gated server used
+for the test lives at `..\.build-tmp\spike\auth-dummy.mjs` (port 43181; not in the repo).
+
+Findings that changed the plan:
+
+- **Fork app identifier must differ from upstream** (done: `com.brianmoney.agentportal`).
+  With the upstream id, the dev app collided with the installed Tunnel Pilot
+  (single-instance mutex, tray and config dir); a second instance exits/hides and the
+  canvas work would share the upstream config dir.
+- **Build environment on this machine** (also recorded in `AGENTS.md`):
+  NASM is required by `russh` → `aws-lc-sys` and kept in project-local `.tools/`;
+  MSVC `cl.exe` fails with D8050 on long debug paths (dev debuginfo disabled via
+  `CARGO_PROFILE_DEV_DEBUG=false`); MSVC `lib.exe` fails with LNK1104 unless `TEMP`/`TMP`
+  point at a short-lived dir; that dir must live **outside** the repo or Vite's watcher
+  crashes with EBUSY on MSVC's transient `.tmp` files. `scripts/cargo-env.ps1` sets all
+  of this up; PowerShell execution policy requires
+  `Set-ExecutionPolicy -Scope Process Bypass` to dot-source it.
+- `index.html`/window/tray strings still say "Tunnel Pilot" in places (tray tooltip,
+  startup log, About item); product naming pass can come with the M1 UI work.
+
+## 9. Android future (constraints to honour now)
 
 - Agent logic lives in Tauri-free Rust (`ops/agents.rs`, plain model structs), no Tauri
   types, Windows paths, tray or keychain assumptions in core logic.
@@ -168,9 +221,14 @@ Out:
   canvas, deep-link shortcuts. Confirming `russh` cross-compiles for Android is a
   cheap early check.
 
-## 9. Decisions log
+## 10. Decisions log
 
 - 2026-12-19: Desktop-first fork of tunnel-pilot; Android later as a native app sharing
-  the Rust core. No browser portal. Native webview canvas, no iframes. Tunnel-pilot
-  bundle identifier `com.kalfian.tunnelpilot` kept for the MVP so existing configs load;
-  product display name changed to "Agent Portal"; updater endpoint repointed to the fork.
+  the Rust core. No browser portal. Native webview canvas, no iframes. Product display
+  name changed to "Agent Portal"; updater endpoint repointed to the fork.
+- 2026-12-19 (spike): bundle identifier changed from `com.kalfian.tunnelpilot` to
+  `com.brianmoney.agentportal`. Reason: the installed upstream Tunnel Pilot uses the
+  same identifier for its single-instance mutex, tray and config dir, so the dev fork
+  collided with the already-running installed app and its window never appeared. The
+  fork now has its own config dir (`%APPDATA%\com.brianmoney.agentportal`), so existing
+  tunnel-pilot forwards are not picked up automatically — re-add them or import a backup.

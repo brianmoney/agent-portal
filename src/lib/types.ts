@@ -301,6 +301,16 @@ export interface AppError {
   message: string;
 }
 
+// --- Canvas host (desktop only; spike surface) ---
+
+/** Logical-pixel rectangle relative to the main window's client area. */
+export interface CanvasBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 // --- Web transport (spec 02 §10) ---
 
 /** `GET /api/session` — the only endpoint answered without a session. */
