@@ -1,3 +1,12 @@
+<p align="center"><strong>Agent Portal</strong> — a desktop fork of Tunnel Pilot that adds an agent launcher
+(DSH, OpenCode, generic web agents) and an in-app web canvas on top of Tunnel Pilot's SSH
+port-forwarding engine. See <a href="PLAN.md"><code>PLAN.md</code></a> for the MVP plan and
+<a href="AGENTS.md"><code>AGENTS.md</code></a> for working rules. Built on
+<a href="https://github.com/kalfian/tunnel-pilot">kalfian/tunnel-pilot</a> (MIT); the upstream
+Tunnel Pilot README follows below.</p>
+
+---
+
 <p align="center">
   <img src="assets/banner.png" alt="Tunnel Pilot" width="100%">
 </p>

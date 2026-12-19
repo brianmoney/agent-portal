@@ -1,7 +1,7 @@
 {
-  "name": "tunnel-pilot",
+  "name": "agent-portal",
   "version": "2.5.0",
-  "description": "Cross-platform SSH local port forwarding manager (Tauri v2 + Svelte)",
+  "description": "Agent Portal: desktop launcher and web canvas for localhost-bound AI agents, built on Tunnel Pilot (Tauri v2 + Svelte)",
   "type": "module",
   "private": true,
   "scripts": {
