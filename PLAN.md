@@ -190,6 +190,13 @@ via a scheduled task / `explorer.exe` did not change that. The child-webview can
 DSH/OpenCode sign-in and cookie persistence across restart therefore still need one
 manual interactive run.
 
+**Step 0 verified interactively (2026-12-20, by the owner).** Running
+`scripts/dev-spike.ps1` from an interactive terminal opened the app window; the
+dummy agent loaded in the native canvas (`http://127.0.0.1:43181/`), sign-in via
+`/login` worked, and the canvas stayed signed in after reload and after the dev
+process was stopped. Step 0 is complete: the native child-webview canvas, the
+per-origin session, and WebView profile cookie persistence all work on Windows.
+
 **How to run the step-0 test:** from an interactive terminal in the repo,
 
 ```powershell
