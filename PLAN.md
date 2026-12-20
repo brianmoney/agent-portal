@@ -313,6 +313,37 @@ switching agents took several clicks, and there was no glanceable agent state.
     backend has no agent credentials (tokens are never stored, PLAN §3.5). A true
     "question" indicator would need an agent-specific authenticated status API
     (or a sanitized read from the canvas page) as a follow-up.
+### Agents in the global left rail (2026-12-20)
+
+Next feedback: the internal Agents rail was wasting space; the agent list now
+lives under **Agents** in the main left menu, with Connections, Activity and
+Settings moved to the bottom of that menu.
+
+- The internal Agents rail is gone. The global left rail has an **Agents** section
+  at the top: header (go to Agents view) + **+** (new agent) and the list of every
+  agent with its activity dot directly under it. Clicking an agent row from any
+  view switches to Agents and opens/switches that canvas in one click
+  (`pendingAgentOpen` -> AgentsView effect). Existing canvases are kept per agent
+  (show/hide, no reload).
+- When a canvas is open, compact icon tools (Reload, Open in browser, pairing
+  link toggle, Close) sit at the bottom of the Agents section; the active agent
+  stays selected in the list. The pairing-link bar still appears only when toggled
+  and hides itself after a successful load.
+- **Connections, Activity, Settings** are in the bottom block of the left rail,
+  above the Cmd+K Search cue, with existing shortcuts (1 Agents, 2 Connections,
+  3 Activity, 4/, Settings).
+- Shared orchestration lives in `src/lib/agentWorkspace.ts` (active agent, launch
+  states, activity, loaded canvases, bounds, canvas URL, pairing bar; `runAgent`,
+  `reloadActiveCanvas`, `openActiveInBrowser`, `closeActiveCanvas`,
+  `removeAgent`, `teardownAgentCanvases`, `refreshAgentActivity`).
+  `AgentsView.svelte` is now just the stage, cards, pairing bar and dialogs.
+  Activity polling moved to the root `App.svelte` so rail dots update in every
+  view. `requestAddAgent` in `stores/agents.ts` opens the New agent dialog from
+  the rail's +.
+- Leaving the Agents view closes all canvases and resets the active agent (rail
+  tools disappear); cached canvas webviews reopen on the next agent click.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (252), `pnpm build`
+  green; frontend-only change (no Rust change).
 ### Persistent canvases + no false yellow (2026-12-20)
 
 Second feedback: switching agents reloaded the canvas page every time, and
