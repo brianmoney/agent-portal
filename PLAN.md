@@ -313,6 +313,37 @@ switching agents took several clicks, and there was no glanceable agent state.
     backend has no agent credentials (tokens are never stored, PLAN §3.5). A true
     "question" indicator would need an agent-specific authenticated status API
     (or a sanitized read from the canvas page) as a follow-up.
+### App not launching: stale WebView2 profile + dev autostart (2026-12-20)
+
+Feedback: `pnpm tauri dev` started the process but no window appeared; the log showed
+`failed to set tray icon … Access is denied` and `main window show attempted … hwnd=0
+visible_after=false`.
+
+- **Root cause:** another `agent-portal.exe` was still running and held the
+  WebView2 profile (`%LOCALAPPDATA%\com.brianmoney.agentportal\EBWebView`), so the
+  new process failed WebView2 creation with `HRESULT(0x800700AA) "The requested
+  resource is in use."` Tauri's window/webview creation happens before our
+  `.setup`, so the failure was silent (logging was only initialised inside setup)
+  and the process lingered without a UI, keeping the profile locked for every
+  later launch.
+- **Early logging:** `run()` now installs the process-global log buffer and
+  initialises tracing BEFORE the Tauri builder, with a default filter that also
+  surfaces `wry`/`tao`/`tauri`/`tauri_runtime_wry` warnings, so boot-time
+  window/webview failures are visible and the Logs tab starts at the first line.
+- **Fail loud instead of lingering:** on Windows, if `show_window` finds no
+  native window handle, it logs an ERROR, shows a native message box explaining
+  that another Agent Portal process is holding the WebView2 profile, and exits
+  with code 1 (a hidden zombie can no longer occupy the profile).
+- **No dev autostart:** `platform::autostart::reconcile` now skips all OS
+  launch-at-login registration when `cfg!(debug_assertions)`; a debug
+  `target\debug\agent-portal.exe --minimized` entry was found in HKCU Run and
+  removed. Use a release build for Launch at login. `launchAtLogin: true` in the
+  config is harmless in dev (the debug build no longer registers).
+- **Recovery for the stuck process:** an elevated stale instance cannot be
+  killed from a medium-integrity shell; run `taskkill /F /IM agent-portal.exe`
+  in an elevated terminal (or end it in Task Manager), then relaunch.
+- **Verification:** `cargo build`, `cargo check --tests` green; clean launch
+  pending the stale elevated process being ended by the owner.
 ### Agent groups, rail list return and edit shortcut (2026-12-20)
 
 Feedback: clicking Agents while already there should show the agent list (+);

@@ -12,6 +12,21 @@ use tauri_plugin_autostart::ManagerExt;
 /// Reconcile the OS autostart registration with the desired `launch_at_login`
 /// state. Idempotent: only enables/disables when the current state differs.
 pub fn reconcile(app: &AppHandle, launch_at_login: bool) {
+    // Never register a DEVELOPMENT build (`target\debug\agent-portal.exe`) at
+    // login. A dev binary started hidden at login can stay resident without a
+    // window (or fail WebView2 before the desktop is ready) and hold the app's
+    // WebView2 profile, which then makes the next `pnpm tauri dev` fail with
+    // "The requested resource is in use". Only release builds manage the OS
+    // launch-at-login registration.
+    if cfg!(debug_assertions) {
+        if launch_at_login {
+            tracing::info!(
+                "launch-at-login is not registered for a development build; use a release build for autostart"
+            );
+        }
+        return;
+    }
+
     let manager = app.autolaunch();
     let currently_enabled = match manager.is_enabled() {
         Ok(v) => v,

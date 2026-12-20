@@ -35,6 +35,17 @@ pub fn set_log_buffer(buffer: Arc<LogBuffer>) {
     let _ = LOG_BUFFER.set(buffer);
 }
 
+/// The process-global log buffer, creating it on first use. [`run`] calls this
+/// before initialising tracing so boot-time window/tray diagnostics are logged
+/// (and available to the Logs tab) from the very first line.
+///
+/// [`run`]: crate::run
+pub fn ensure_log_buffer() -> Arc<LogBuffer> {
+    LOG_BUFFER
+        .get_or_init(|| Arc::new(LogBuffer::new()))
+        .clone()
+}
+
 /// Extracts the `message` and an optional `tunnel`/`tunnel_name` field from a
 /// tracing event's fields (the engine logs `tracing::info!(tunnel = %id, "...")`).
 #[derive(Default)]
@@ -148,8 +159,13 @@ fn init_tracing_with_ansi(ansi: bool) {
     // instead of an error.
     let _ = tracing_log::LogTracer::init();
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("tunnel_pilot_lib=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        // Our own logs at info, plus warnings/errors from the windowing stack
+        // (tao/wry/tao runtime) so a failed window/webview creation is never
+        // silently swallowed. Third-party crates stay silent unless RUST_LOG
+        // asks for them.
+        EnvFilter::new("tunnel_pilot_lib=info,wry=warn,tao=warn,tauri=warn,tauri_runtime_wry=warn")
+    });
 
     let _ = tracing_subscriber::registry()
         .with(filter)

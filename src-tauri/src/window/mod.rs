@@ -31,6 +31,32 @@ use crate::state::AppState;
 /// The main window label (matches `tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
 
+/// A native Windows message box + immediate exit for an unrecoverable startup
+/// failure (the window/webview could not be created). Without exiting, the
+/// process would keep running without a UI and keep the WebView2 profile
+/// locked, so every later launch would fail the same way.
+#[cfg(target_os = "windows")]
+fn startup_failure(message: &str) -> ! {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+    let text: Vec<u16> = std::ffi::OsStr::new(message)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = std::ffi::OsStr::new("Agent Portal")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        // MB_OK (0) | MB_ICONERROR (0x10) | MB_SETFOREGROUND (0x10000)
+        MessageBoxW(0, text.as_ptr(), caption.as_ptr(), 0x10 | 0x10000);
+    }
+    std::process::exit(1);
+}
+
 /// Show + focus the main window, apply dock visibility per `showInDock`, and
 /// notify the frontend so it rehydrates (AGENTS §5 "app_hydrate on show/boot").
 ///
@@ -50,7 +76,23 @@ pub fn show_window(app: &AppHandle) {
     crate::platform::dock::apply_dock_policy(app, true, show_in_dock);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         #[cfg(target_os = "windows")]
-        let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+        let hwnd = match window.hwnd() {
+            Ok(h) => h.0 as isize,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "main window native handle unavailable; WebView2 failed to create the window"
+                );
+                startup_failure(
+                    "Agent Portal could not open its window because its WebView2 profile is in use.\n\n\
+                     Another Agent Portal process is probably still running (for example hidden in the tray, \
+                     or started at login as a development build).\n\n\
+                     Close it from Task Manager — or run this in an elevated terminal:\n\n    \
+                     taskkill /F /IM agent-portal.exe\n\n\
+                     Then launch Agent Portal again.",
+                );
+            }
+        };
         #[cfg(not(target_os = "windows"))]
         let hwnd = 0isize;
         let visible_before = window.is_visible().unwrap_or(false);

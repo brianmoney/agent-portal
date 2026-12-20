@@ -79,6 +79,14 @@ fn launched_from_autostart() -> bool {
 /// boots straight into the tray.
 #[cfg(feature = "gui")]
 pub fn run() {
+    // Start logging before building Tauri: configured windows are created
+    // during Tauri's setup, BEFORE our `.setup` hook runs, so a window/webview
+    // creation failure would otherwise happen with no subscriber installed and
+    // vanish silently (leaving a hidden process with no window).
+    let boot_logs = crate::logging::ensure_log_buffer();
+    crate::logging::init_tracing();
+    tracing::info!("Agent Portal v{} starting", env!("CARGO_PKG_VERSION"));
+    let _ = boot_logs;
     tauri::Builder::default()
         // single-instance MUST be registered first (spec 02 §8/§11). On a second
         // launch its callback runs in the already-running instance and re-shows +
@@ -189,10 +197,10 @@ pub fn run() {
             // the `get_logs` command reads exactly what the layer writes (spec
             // 03 §18). The app handle is attached inside `new_hydrated` so
             // appends start emitting `log://line`.
-            let logs = Arc::new(crate::state::log_buffer::LogBuffer::new());
-            crate::logging::set_log_buffer(logs.clone());
-            crate::logging::init_tracing();
-            tracing::info!("Agent Portal v{} starting", env!("CARGO_PKG_VERSION"));
+            // Logging is already initialised at the top of `run()` (before
+            // Tauri creates configured windows); reuse the same process-global
+            // log buffer and share it with `AppState`.
+            let logs = crate::logging::ensure_log_buffer();
 
             // Persistence + credentials live in the single canonical v2 config
             // dir (`app_config_dir`, F2 — spec 03 §7). The keychain-fallback
