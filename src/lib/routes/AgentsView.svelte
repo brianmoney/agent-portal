@@ -99,7 +99,37 @@
     return f ? `via ${f.name}` : "forward missing";
   }
 
-  async function openCanvasFor(id: string, url: string): Promise<void> {
+  function markActiveReady(): void {
+    if (!activeId) return;
+    const existing = launchState[activeId];
+    const tunnelStatus =
+      existing &&
+      existing.phase !== "preparing" &&
+      existing.phase !== "unreachable"
+        ? existing.tunnelStatus
+        : null;
+    const httpStatus =
+      existing &&
+      existing.phase !== "preparing" &&
+      existing.phase !== "unreachable"
+        ? existing.httpStatus
+        : null;
+    launchState = {
+      ...launchState,
+      [activeId]: {
+        phase: "ready",
+        url: canvasUrl.trim(),
+        tunnelStatus,
+        httpStatus,
+      },
+    };
+  }
+
+  async function openCanvasFor(
+    id: string,
+    openUrl: string,
+    baseUrl: string,
+  ): Promise<void> {
     if (!canvasHost) {
       canvasError = "The canvas is only available in the desktop app.";
       return;
@@ -111,9 +141,11 @@
     }
     canvasError = "";
     try {
-      await canvasHost.open(url, b);
+      await canvasHost.open(openUrl, b);
       activeId = id;
-      canvasUrl = url;
+      // Show the saved base URL in the bar; a one-time pairing link is
+      // already loaded and must not be kept around for a later Reload.
+      canvasUrl = baseUrl;
       open = true;
     } catch (e) {
       canvasError = message(e);
@@ -123,6 +155,7 @@
   async function runAgent(
     agent: AgentConfig,
     target: "canvas" | "browser",
+    pairingUrl: string | null = null,
   ): Promise<void> {
     if (launchingId !== null) return;
     launchingId = agent.id;
@@ -140,19 +173,25 @@
         };
         return;
       }
+      // A pasted pairing link is being loaded now, so the agent is signed in
+      // (or redirecting to its signed-in page): don't show the yellow
+      // "sign-in needed" hint for it.
+      const needsSignIn =
+        res.agentStatus === "needsSignIn" && pairingUrl === null;
       launchState = {
         ...launchState,
         [agent.id]: {
-          phase: res.agentStatus === "needsSignIn" ? "needsSignIn" : "ready",
+          phase: needsSignIn ? "needsSignIn" : "ready",
           url: res.url,
           tunnelStatus: res.tunnelStatus,
           httpStatus: res.httpStatus,
         },
       };
+      const openUrl = pairingUrl ?? res.url;
       if (target === "browser") {
-        await openAgentUrl(res.url);
+        await openAgentUrl(openUrl);
       } else {
-        await openCanvasFor(agent.id, res.url);
+        await openCanvasFor(agent.id, openUrl, res.url);
       }
     } catch (e) {
       launchState = {
@@ -164,11 +203,22 @@
     }
   }
 
+  function onAgentSaved(agent: AgentConfig, pairingUrl: string | null): void {
+    form = null;
+    if (pairingUrl) {
+      // "Add & open" / "Save & open": use the one-time pairing link now.
+      void runAgent(agent, "canvas", pairingUrl);
+    }
+  }
+
   async function reloadCanvas(): Promise<void> {
     if (!canvasHost || !open) return;
     canvasError = "";
     try {
       await canvasHost.navigate(canvasUrl.trim());
+      // The user loaded the address (e.g. a pasted pairing link) and the page
+      // is working: the earlier sign-in hint must not linger.
+      markActiveReady();
     } catch (e) {
       canvasError = message(e);
     }
@@ -178,6 +228,7 @@
     canvasError = "";
     try {
       await openAgentUrl(canvasUrl.trim());
+      markActiveReady();
     } catch (e) {
       canvasError = message(e);
     }
@@ -240,8 +291,8 @@
   <header class="head">
     <h1 class="title">Agents</h1>
     <p class="subtitle">
-      Open an agent's tunnel and load its UI in the native canvas. URLs are
-      loopback only; paste a token or pairing link in the bar at runtime.
+      Open an agent's tunnel and load its UI in the native canvas. Loopback
+      only; paste a base URL or a pairing link when adding an agent.
     </p>
   </header>
 
@@ -318,8 +369,9 @@
     <div class="signin" role="status">
       <Icon name="info" size={14} />
       <span>
-        The agent is reachable but needs sign-in. Copy its token / pairing link,
-        paste it in the URL field above, and press Reload. It is never saved.
+        The agent is reachable but needs sign-in. Paste its token / pairing link
+        in the URL field above and press Reload (or open the link in your
+        browser). The hint clears once loaded; the link is never saved.
       </span>
     </div>
   {/if}
@@ -341,8 +393,8 @@
         <p class="lead">No agents yet</p>
         <p class="hint">
           Add an agent for a local or tunneled web UI (DSH, OpenCode, or any
-          HTTP agent). Its URL is saved without a token; sign-in links are
-          pasted in the canvas.
+          HTTP agent). Paste its base URL or its pairing / sign-in link: only
+          the loopback base is saved, and the link opens it once.
         </p>
         <Button
           variant="primary"
@@ -456,6 +508,7 @@
     agent={form.agent}
     draft={form.draft ?? null}
     forwards={$forwards}
+    onSaved={onAgentSaved}
     onClose={() => (form = null)}
   />
 {/if}

@@ -1,7 +1,8 @@
 <!--
   AgentFormDialog — create or edit an agent launcher entry (PLAN.md §4.1).
-  The URL saved here is the loopback BASE URL only; a token or sign-in link
-  is pasted in the canvas at runtime and is never saved (PLAN.md §3.5).
+  The URL field accepts either the loopback base URL or a pasted pairing /
+  sign-in link: only the loopback base is saved; a pairing link is used once
+  to open the agent and is never persisted (PLAN.md §3.5).
 -->
 <script lang="ts">
   import type {
@@ -10,6 +11,7 @@
     AgentKind,
     ForwardConfig,
   } from "../types";
+  import { splitAgentUrl } from "../agentUrl";
   import { createAgent, updateAgent } from "../ipc";
   import { pushToast } from "../ui/toast";
   import Dialog from "./ui/Dialog.svelte";
@@ -23,10 +25,19 @@
     /** Prefill from a Connections row's "Create agent…" action. */
     draft?: AgentInput | null;
     forwards: ForwardConfig[];
+    /** Called after a successful save; `pairingUrl` is never persisted. */
+    onSaved?: (agent: AgentConfig, pairingUrl: string | null) => void;
     onClose: () => void;
   }
 
-  const { mode, agent, draft = null, forwards, onClose }: Props = $props();
+  const {
+    mode,
+    agent,
+    draft = null,
+    forwards,
+    onSaved,
+    onClose,
+  }: Props = $props();
 
   // Dialog is remounted per open, so capturing the initial values once is
   // intentional (same pattern as GroupFormDialog).
@@ -58,9 +69,16 @@
     })),
   ]);
 
+  const split = $derived(splitAgentUrl(url));
+  const hasPairing = $derived(split.pairing !== null);
+  const urlInvalid = $derived(url.trim() !== "" && split.invalid);
   const trimmed = $derived(name.trim());
   const canSave = $derived(
-    trimmed !== "" && url.trim() !== "" && healthPath.trim() !== "" && !saving,
+    trimmed !== "" &&
+      !split.invalid &&
+      split.base !== "" &&
+      healthPath.trim() !== "" &&
+      !saving,
   );
 
   function chooseForward(value: string): void {
@@ -79,17 +97,22 @@
       name: trimmed,
       kind,
       forwardId: forwardId === "" ? null : forwardId,
-      url: url.trim(),
+      url: split.base,
       healthPath: healthPath.trim() || "/",
     };
     try {
+      let saved: AgentConfig;
       if (mode === "add") {
-        await createAgent(input);
+        saved = await createAgent(input);
         pushToast("Agent added", { tone: "success" });
       } else if (agent) {
-        await updateAgent(agent.id, input);
+        saved = await updateAgent(agent.id, input);
         pushToast("Agent updated", { tone: "success" });
+      } else {
+        onClose();
+        return;
       }
+      onSaved?.(saved, split.pairing);
       onClose();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -153,17 +176,30 @@
     </div>
 
     <div class="row">
-      <label class="lbl" for="agent-url">URL</label>
+      <label class="lbl" for="agent-url">URL or pairing link</label>
       <Input
         id="agent-url"
         bind:value={url}
         placeholder="http://127.0.0.1:43080/"
+        invalid={urlInvalid}
+        errorText={urlInvalid
+          ? "Enter an http(s) loopback URL with its local port, e.g. http://127.0.0.1:43080/"
+          : undefined}
         mono
       />
-      <p class="help">
-        The agent’s base URL. Do not paste a token or sign-in link here — tokens
-        are never saved; paste them in the canvas instead.
-      </p>
+      {#if hasPairing}
+        <p class="help pairing" role="status">
+          Pairing / sign-in link detected. It will open once to sign in and is
+          never saved; the saved URL will be <span class="mono"
+            >{split.base}</span
+          >.
+        </p>
+      {:else}
+        <p class="help">
+          The agent’s loopback base URL, or paste its pairing / sign-in link
+          here. Only the base URL is saved — tokens are never stored.
+        </p>
+      {/if}
     </div>
 
     <div class="row">
@@ -187,7 +223,13 @@
         disabled={!canSave}
         iconLeft="check"
       >
-        {mode === "add" ? "Add agent" : "Save"}
+        {mode === "add"
+          ? hasPairing
+            ? "Add & open"
+            : "Add agent"
+          : hasPairing
+            ? "Save & open"
+            : "Save"}
       </Button>
     </footer>
   </form>
@@ -215,6 +257,17 @@
     font-size: var(--fs-body-sm);
     color: var(--text-3);
     line-height: 1.4;
+  }
+  .help.pairing {
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-sm);
+    background: var(--status-pending-bg);
+    color: var(--status-pending-fg);
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: var(--fs-mono-sm);
+    overflow-wrap: anywhere;
   }
   .error {
     margin: 0;

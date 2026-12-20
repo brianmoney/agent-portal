@@ -140,7 +140,7 @@ Out:
 | # | Work | Done when |
 |---|------|-----------|
 | 0 | Spike: build/run fork on Windows; hardcoded agent URL in Tauri child webview; verify DSH token sign-in + OpenCode pair sign-in; cookie persistence across app restart; decide child webview vs WebviewWindow | **Done 2026-12-20** — child webview; dummy-agent cookie sign-in and persistence verified interactively by the owner |
-| 1 | Launcher + tunnel orchestration (`ops/agents.rs`, commands, types, Agents view, create-from-forward); "Open" in system browser first | **Built 2026-12-20** (compiles, frontend checks green; interactive run pending) — one click brings a tunnel up and opens a configured agent in the browser; usable MVP |
+| 1 | Launcher + tunnel orchestration (`ops/agents.rs`, commands, types, Agents view, create-from-forward); "Open" in system browser first | **Built 2026-12-20; first interactive run done** (agent added and loaded via pasted launch URL; pairing flow and stuck sign-in hint fixed). One click brings a tunnel up and opens a configured agent in the browser; forward-backed launch still to be exercised. |
 | 2 | Canvas: tabbed native webviews, status strip, sign-in sheet, open-in-browser, error states | Two agents open in tabs, switch in one click, sessions survive switching and restart |
 | 3 | Harden: validation + Rust/TS tests, docs, palette entries, attribution/licence | `pnpm check`, `pnpm test`, `cargo test`, `cargo clippy -D warnings` green |
 
@@ -224,9 +224,21 @@ manual interactive run.
     error), "Open in canvas" and "Open" (system browser), edit/delete confirm,
     empty state; canvas bar with runtime URL field for a pasted token / pairing
     link, Reload, Open in browser, Close. With the canvas open the agent's card
-    list is replaced by the pane; closing returns to the cards.
+    list is replaced by the pane; closing returns to the cards. The yellow
+    "sign-in needed" hint clears as soon as a pairing link is loaded from the
+    form, or the canvas URL bar is reloaded / opened in the browser (the earlier
+    M1 run left it up after the pasted link had already worked). After opening
+    with a pairing link the bar shows the saved base URL, not the one-time link.
   - `AgentFormDialog.svelte`: add/edit (name, kind, forward picker with URL
-    prefill, base URL, health path), validation errors inline.
+    prefill, base URL, health path), validation errors inline. The URL field also
+    accepts a pasted pairing/sign-in link (`agentUrl.ts`): a DSH `?token=…` link
+    or an OpenCode `/auth/connect/…` link is split into the saved loopback base
+    (its origin) plus a one-time pairing link held only in memory; the button
+    becomes **Add & open** / **Save & open** and loads the link once in the
+    canvas. The pairing link is never persisted or shown after it is used.
+  - `src/lib/agentUrl.ts` + `agentUrl.test.ts`: pure split/normalise helper for pasted
+    base URLs and pairing links (localhost → 127.0.0.1, explicit port required,
+    non-loopback/credential/non-http rejected).
   - Connections row menu: "Create agent…" prefills a draft from the forward
     (`agentDraft`) and switches to Agents.
 - **Security / compatibility**:
@@ -261,11 +273,18 @@ manual interactive run.
     the Unix CLI shim) were left for upstream sync.
   - **Stopped the dev instance** that was still running while the owner restarted
     Tunnel Pilot; no Agent Portal dev process was left running.
-- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (246), `pnpm build`,
-  `cargo check`, `cargo check --tests` and
-  `cargo check --no-default-features --features server` green. `cargo test` is still
-  blocked by status `0xc0000139` (above); `cargo clippy` is not installed for the
-  stable MSVC toolchain here. No interactive M1 run yet.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (252, including 6
+  `agentUrl` tests), `pnpm build`, `cargo check`, `cargo check --tests` and
+  `cargo check --no-default-features --features server` green. `cargo test` is
+  still blocked by status `0xc0000139` (above); `cargo clippy` is not installed
+  for the stable MSVC toolchain here.
+- **First M1 interactive run (2026-12-20, owner):** added a Knowledge Forge admin
+  UI agent and loaded it in the canvas; pasting the launch web address only after
+  launch worked, but the yellow pairing hint stayed up (fixed: see the pairing
+  flow above; pairing links can now be pasted when adding/editing, and the hint
+  clears on load). The tunnel orchestration path was **not** exercised in this
+  run — the tunnel was provided by Tunnel Pilot (the agent was treated as a
+  direct URL); test a forward-backed agent next.
 
 **Step 0 verified interactively (2026-12-20, by the owner).** Running
 `scripts/dev-spike.ps1` from an interactive terminal opened the app window; the
@@ -353,5 +372,8 @@ Findings that changed the plan:
   and carries an optional `error` string, so tunnel and probe failures stay visible
   per stage without losing the tunnel status; the UI shows them on the card.
 - 2026-12-20: agent URLs are stored only as loopback base URLs; query/fragment
-  rejected at save, so tokens/sign-in links can never be persisted. A pasted sign-in
-  URL is loaded only in the canvas bar at runtime.
+  rejected at save, so tokens/sign-in links can never be persisted. A pasted
+  pairing/sign-in link can be entered in the Add/Edit agent URL field: the form
+  splits off the base URL to save and opens the one-time link once in the canvas
+  ("Add & open" / "Save & open"). The link is held in memory only, never saved,
+  and the canvas bar shows the saved base URL afterwards.
