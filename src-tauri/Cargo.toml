@@ -1,12 +1,14 @@
 [package]
-name = "tunnel-pilot"
+name = "agent-portal"
 version = "2.5.0"
-description = "Cross-platform SSH local port forwarding manager"
-authors = ["Kalfian"]
+description = "Agent Portal: desktop launcher and web canvas for localhost-bound AI agents"
+authors = ["Kalfian (Tunnel Pilot); Brian Money (Agent Portal)"]
 edition = "2021"
 rust-version = "1.77"
 # `pnpm tauri build|dev` and a bare `cargo run` mean the desktop app.
-default-run = "tunnel-pilot"
+# The fork's own package name keeps the OS process, autostart entry and
+# credential service distinct from the installed upstream Tunnel Pilot.
+default-run = "agent-portal"
 
 # The library target is what the Tauri app runs; main.rs is a thin entry that
 # calls `run()`. cdylib/staticlib kept for parity with the Tauri template.
@@ -19,7 +21,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # headless server (daemon + web UI). Each binary only builds when its feature
 # set is enabled, so one `cargo build` never produces the wrong product.
 [[bin]]
-name = "tunnel-pilot"
+name = "agent-portal"
 path = "src/main.rs"
 required-features = ["gui"]
 

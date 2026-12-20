@@ -338,8 +338,8 @@
         <p class="hk-desc">
           {#if mismatch.source === "knownHosts"}
             <span class="mono">{hostPort}</span> presented a key that conflicts
-            with your <span class="mono">~/.ssh/known_hosts</span>, which Tunnel
-            Pilot never modifies. It won't connect until you review the key.
+            with your <span class="mono">~/.ssh/known_hosts</span>, which Agent
+            Portal never modifies. It won't connect until you review the key.
           {:else}
             <span class="mono">{hostPort}</span> presented a different key than the
             one pinned for this tunnel. It won't connect until you review the key.

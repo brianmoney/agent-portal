@@ -23,9 +23,9 @@ use crate::error::AppError;
 /// so the two products never read, overwrite or purge each other's secrets —
 /// backup import keeps forward ids, so a shared service would collide (03 §21).
 pub const KC_SERVICE: &str = if cfg!(feature = "gui") {
-    "tunnel-pilot"
+    "agent-portal"
 } else {
-    "tunnel-pilot-cli"
+    "agent-portal-cli"
 };
 
 /// Sentinel account used only by the boot-time availability probe. Namespaced

@@ -239,6 +239,28 @@ manual interactive run.
     not round-trip through backup yet (follow-up, alongside M2/M3).
   - The optional `--no-default-features --features server` build still compiles
     `ops/agents.rs`; `commands`/`platform::browser`/canvas remain `gui`-only.
+- **Unique fork identity (2026-12-20).** The owner had to restart the installed
+  Tunnel Pilot after a dev run; two possible interference points were still shared,
+  and are now unique:
+  - **OS process / binary**: Cargo package and desktop binary are `agent-portal`
+    (`pnpm tauri dev` runs `target\debug\agent-portal.exe`); the stale
+    `target\debug\tunnel-pilot.exe` build artifact was removed. The headless server
+    binary stays `tunnel-pilot-cli`.
+  - **OS keychain service**: `KC_SERVICE` is now `agent-portal` (desktop) /
+    `agent-portal-cli` (server), not the upstream `tunnel-pilot`; the fallback file
+    is `agent_portal_secrets.json`. This stops the fork's keychain probe/storage
+    from sharing a namespace with the installed Tunnel Pilot's passwords.
+  - **Autostart entry**: the autostart plugin is registered with the app name
+    `Agent Portal` (not the Cargo package name), alongside the installed app's
+    `Tunnel Pilot` HKCU Run entry, which was left intact.
+  - **Visible names**: window and document titles, tray tooltip, tray menu title,
+    startup log (`Agent Portal v2.5.0 starting`), About palette item, Settings
+    version label, update notifications, safety notices and backup errors all say
+    **Agent Portal**. Unknown/old references in upstream docs (`spec/`, `CHANGELOG.md`,
+    `CUTOVER.md`) and CLI/server strings (`tunnel-pilot-cli`, `TUNNEL_PILOT_*`,
+    the Unix CLI shim) were left for upstream sync.
+  - **Stopped the dev instance** that was still running while the owner restarted
+    Tunnel Pilot; no Agent Portal dev process was left running.
 - **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (246), `pnpm build`,
   `cargo check`, `cargo check --tests` and
   `cargo check --no-default-features --features server` green. `cargo test` is still

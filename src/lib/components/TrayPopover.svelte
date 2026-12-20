@@ -153,7 +153,7 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-<div class="tray" role="dialog" aria-label="Tunnel Pilot tray menu">
+<div class="tray" role="dialog" aria-label="Agent Portal tray menu">
   {#if updateAvailable}
     <button type="button" class="update" onclick={openSettings}>
       <Icon name="arrow-up" size={14} />

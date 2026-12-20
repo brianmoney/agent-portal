@@ -24,7 +24,7 @@ use crate::error::AppError;
 
 /// Canonical name of the fallback secrets file (spec 04 §10). Lives in the app-
 /// support dir, kept separate from `tunnel_pilot_config.json`.
-pub const SECRETS_FILE_NAME: &str = "tunnel_pilot_secrets.json";
+pub const SECRETS_FILE_NAME: &str = "agent_portal_secrets.json";
 
 /// Whether the OS keychain works right now. Feature-detects with a sentinel
 /// round-trip (set+get+delete). On headless Linux (no Secret Service) this is

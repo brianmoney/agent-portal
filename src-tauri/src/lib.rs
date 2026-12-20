@@ -90,10 +90,14 @@ pub fn run() {
         // The `--minimized` arg is baked into the OS autostart registration, so a
         // login-triggered launch carries it in argv while a normal user launch
         // does not — that's how boot decides to show vs stay hidden (spec 03 §12).
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![AUTOSTART_ARG]),
-        ))
+        // A distinct app name keeps this fork's autostart entry separate from
+        // the installed Tunnel Pilot's.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("Agent Portal")
+                .arg(AUTOSTART_ARG)
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         // Self-updater (spec 03 §16). Endpoints + the minisign public key live in
         // `tauri.conf.json` (`plugins.updater`); the private key is a CI secret
@@ -185,7 +189,7 @@ pub fn run() {
             let logs = Arc::new(crate::state::log_buffer::LogBuffer::new());
             crate::logging::set_log_buffer(logs.clone());
             crate::logging::init_tracing();
-            tracing::info!("Tunnel Pilot v{} starting", env!("CARGO_PKG_VERSION"));
+            tracing::info!("Agent Portal v{} starting", env!("CARGO_PKG_VERSION"));
 
             // Persistence + credentials live in the single canonical v2 config
             // dir (`app_config_dir`, F2 — spec 03 §7). The keychain-fallback

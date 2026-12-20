@@ -112,7 +112,7 @@
     <header class="brand">
       <img class="mark" src={appIcon} alt="" width="40" height="40" />
       <div class="brand-text">
-        <h1 id="login-title" class="name">Tunnel Pilot</h1>
+        <h1 id="login-title" class="name">Agent Portal</h1>
         <p class="where">
           Sign in to manage tunnels on <span class="host mono">{host}</span>
         </p>

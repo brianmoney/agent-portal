@@ -105,7 +105,7 @@ impl ConnectingAnimator {
                 // Disable App Nap for the duration of this connect (attempt once).
                 #[cfg(target_os = "macos")]
                 if nap.is_none() && !nap_tried {
-                    nap = app_nap::AppNapGuard::begin("Tunnel Pilot tray connecting animation");
+                    nap = app_nap::AppNapGuard::begin("Agent Portal tray connecting animation");
                     nap_tried = true;
                 }
                 paint_frame(&app, &active, frame);

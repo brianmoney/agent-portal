@@ -511,7 +511,7 @@
                 <div class="s-text">
                   <span class="s-label">Start at boot</span>
                   <span class="s-sub">
-                    Tunnel Pilot runs as a service on this server. Install it
+                    Agent Portal runs as a service on this server. Install it
                     once from a shell there:
                   </span>
                   <span class="cli-example">
@@ -855,7 +855,7 @@
       {/if}
 
       <footer class="footer">
-        <span class="version mono">Tunnel Pilot v{shownVersion}</span>
+        <span class="version mono">Agent Portal v{shownVersion}</span>
         {#if !isWeb}
           <button type="button" class="link" onclick={() => void checkNow()}>
             check for updates

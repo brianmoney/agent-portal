@@ -71,6 +71,14 @@ pnpm tauri dev                  # run desktop app (needs WebView2 + MSVC toolcha
 
 ## Environment caveats discovered in the spike
 
+- **Keep the fork uniquely named.** The installed upstream Tunnel Pilot runs
+  alongside it (`C:\Users\brian\AppData\Local\Tunnel Pilot\tunnel-pilot.exe`,
+  HKCU Run entry "Tunnel Pilot", keychain service `tunnel-pilot`). The fork is
+  `agent-portal`: Cargo package + desktop binary `agent-portal.exe`, keyring service
+  `agent-portal`, autostart name `Agent Portal`, display strings "Agent Portal",
+  bundle/config id `com.brianmoney.agentportal`. Never reuse the upstream process,
+  keychain or autostart names; sharing the keychain service/startup entry is what
+  made the owner restart Tunnel Pilot after a dev run (fixed 2026-12-20).
 - **Tool shells run on a non-interactive window station (`W\D`).** An app launched from
   an agent shell (including via `Start-Process`, `explorer.exe`, or a scheduled task)
   creates windows on a hidden desktop: the main window never shows for the user and

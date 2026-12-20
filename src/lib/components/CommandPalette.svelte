@@ -296,10 +296,10 @@
     ...updateItems,
     {
       id: "action:about",
-      title: `About Tunnel Pilot v${VERSION}`,
+      title: `About Agent Portal v${VERSION}`,
       icon: "info",
       haystack: "about version",
-      run: () => pushToast(`Tunnel Pilot v${VERSION}`, { tone: "info" }),
+      run: () => pushToast(`Agent Portal v${VERSION}`, { tone: "info" }),
     },
     ...sessionItems,
   ]);

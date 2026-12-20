@@ -22,7 +22,7 @@ describe("LoginScreen", () => {
   it("names the product and the server it signs in to", () => {
     setup({ ok: true });
     expect(
-      screen.getByRole("heading", { name: "Tunnel Pilot" }),
+      screen.getByRole("heading", { name: "Agent Portal" }),
     ).toBeInTheDocument();
     expect(screen.getByText("10.0.0.5:1855")).toBeInTheDocument();
   });

@@ -376,7 +376,7 @@ pub fn build_tauri_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Men
     items.push(Box::new(MenuItem::with_id(
         app,
         "noop:title",
-        "Tunnel Pilot",
+        "Agent Portal",
         false,
         None::<&str>,
     )?));
