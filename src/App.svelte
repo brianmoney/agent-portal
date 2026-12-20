@@ -1,10 +1,18 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { fade } from "svelte/transition";
-  import type { AgentConfig } from "./lib/types";
+  import type { AgentConfig, TunnelGroup } from "./lib/types";
   import { connectedCount } from "./lib/stores/forwards";
   import { keychainUnavailable } from "./lib/stores/settings";
-  import { agents, requestAddAgent } from "./lib/stores/agents";
+  import {
+    agents,
+    requestAddAgent,
+    requestEditAgent,
+  } from "./lib/stores/agents";
+  import { groups } from "./lib/stores/groups";
+  import { updateGroup } from "./lib/ipc";
+  import { groupAgentSections } from "./lib/agentGroups";
+  import { groupColorVar } from "./lib/ui/groupColors";
   import {
     activeAgentId,
     agentActivity,
@@ -18,6 +26,7 @@
     reloadActiveCanvas,
     openActiveInBrowser,
     closeActiveCanvas,
+    showAgentList,
   } from "./lib/agentWorkspace";
   import { activeView, type ViewId } from "./lib/ui/view";
   import { isMacOS } from "./lib/ui/platform";
@@ -80,6 +89,53 @@
     if ($activeView !== "agents") activeView.set("agents");
     requestAddAgent();
   }
+
+  function editAgentFromRail(agent: AgentConfig): void {
+    if ($activeView !== "agents") activeView.set("agents");
+    requestEditAgent(agent.id);
+  }
+
+  function selectAgentsFromRail(): void {
+    if ($activeView !== "agents") {
+      activeView.set("agents");
+      return;
+    }
+    // Already on Agents with a canvas open: go back to the configured agent
+    // list (with its + button). Loaded canvases stay cached in the background.
+    if ($activeAgentId) showAgentList();
+  }
+
+  function toggleAgentGroup(group: TunnelGroup): void {
+    void updateGroup(group.id, {
+      name: group.name,
+      color: group.color,
+      collapsed: !group.collapsed,
+    }).catch(() => {});
+  }
+
+  // Agents share their tunnel groups with connections. In the rail they are
+  // listed under their group, and each group expands/collapses (persisted).
+  const agentSections = $derived(groupAgentSections($agents, $groups));
+  type RailRow =
+    | { kind: "group"; group: TunnelGroup }
+    | { kind: "agent"; agent: AgentConfig };
+  const railRows = $derived.by<RailRow[]>(() => {
+    if (compact) {
+      return agentSections.flatMap((section) =>
+        section.agents.map((agent) => ({ kind: "agent" as const, agent })),
+      );
+    }
+    const rows: RailRow[] = [];
+    for (const section of agentSections) {
+      if (section.group) rows.push({ kind: "group", group: section.group });
+      if (!section.group || !section.group.collapsed) {
+        for (const agent of section.agents) {
+          rows.push({ kind: "agent", agent });
+        }
+      }
+    }
+    return rows;
+  });
 
   let activityTimer: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
@@ -144,7 +200,7 @@
             class:compact
             aria-label="Agents"
             title="Agents"
-            onclick={() => activeView.set("agents")}
+            onclick={selectAgentsFromRail}
           >
             <Icon name="monitor" size={15} />
             {#if !compact}
@@ -163,35 +219,77 @@
         </div>
 
         <ul class="agent-list" class:compact aria-label="Agents">
-          {#each $agents as agent (agent.id)}
-            {@const info = agentDot(
-              agent.id,
-              $agentLaunchState,
-              $agentActivity,
-              $readyAgents,
-            )}
-            {@const current = $activeAgentId === agent.id}
-            <li>
-              <button
-                type="button"
-                class="agent-row"
-                class:active={current}
-                class:compact
-                aria-current={current ? "page" : undefined}
-                aria-label={`${agent.name}: ${info.label}`}
-                title={`${agent.name} — ${info.label}`}
-                onclick={() => openAgentFromRail(agent)}
-              >
-                <span
-                  class={`dot ${info.tone}`}
-                  class:pulse={info.pulse}
-                  aria-hidden="true"
-                ></span>
+          {#each railRows as row (row.kind === "group" ? `g:${row.group.id}` : `a:${row.agent.id}`)}
+            {#if row.kind === "group"}
+              {@const group = row.group}
+              <li class="group-item">
+                <button
+                  type="button"
+                  class="group-row"
+                  aria-expanded={!group.collapsed}
+                  aria-label={`${group.name} group`}
+                  title={group.collapsed
+                    ? `Expand ${group.name}`
+                    : `Collapse ${group.name}`}
+                  onclick={() => toggleAgentGroup(group)}
+                >
+                  <span
+                    class="group-chev"
+                    class:collapsed={group.collapsed}
+                    aria-hidden="true"
+                  >
+                    <Icon name="chevron-down" size={12} />
+                  </span>
+                  <span
+                    class="group-swatch"
+                    style="background: {groupColorVar(group.color)}"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="group-name">{group.name}</span>
+                </button>
+              </li>
+            {:else}
+              {@const agent = row.agent}
+              {@const info = agentDot(
+                agent.id,
+                $agentLaunchState,
+                $agentActivity,
+                $readyAgents,
+              )}
+              {@const current = $activeAgentId === agent.id}
+              <li class="agent-item" class:compact>
+                <button
+                  type="button"
+                  class="agent-row"
+                  class:active={current}
+                  class:compact
+                  aria-current={current ? "page" : undefined}
+                  aria-label={`${agent.name}: ${info.label}`}
+                  title={`${agent.name} — ${info.label}`}
+                  onclick={() => openAgentFromRail(agent)}
+                >
+                  <span
+                    class={`dot ${info.tone}`}
+                    class:pulse={info.pulse}
+                    aria-hidden="true"
+                  ></span>
+                  {#if !compact}
+                    <span class="agent-name">{agent.name}</span>
+                  {/if}
+                </button>
                 {#if !compact}
-                  <span class="agent-name">{agent.name}</span>
+                  <button
+                    type="button"
+                    class="agent-edit"
+                    aria-label={`Edit ${agent.name} configuration`}
+                    title={`Edit ${agent.name}…`}
+                    onclick={() => editAgentFromRail(agent)}
+                  >
+                    <Icon name="more-horizontal" size={14} />
+                  </button>
                 {/if}
-              </button>
-            </li>
+              </li>
+            {/if}
           {/each}
           {#if $agents.length === 0 && !compact}
             <li class="agent-empty">No agents yet</li>
@@ -448,6 +546,8 @@
   .rail-icon-btn:focus-visible,
   .agents-title:focus-visible,
   .agent-row:focus-visible,
+  .agent-edit:focus-visible,
+  .group-row:focus-visible,
   .tool-btn:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
@@ -469,9 +569,71 @@
   .agent-list.compact {
     align-items: center;
   }
-  .agent-row {
+  .group-item {
+    width: 100%;
+    min-width: 0;
+  }
+  .group-row {
     box-sizing: border-box;
     width: 100%;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  .group-row:hover {
+    background: var(--hover);
+    color: var(--text-2);
+  }
+  .group-chev {
+    flex: none;
+    display: grid;
+    place-items: center;
+    transition: transform var(--dur-fast) var(--ease-standard);
+  }
+  .group-chev.collapsed {
+    transform: rotate(-90deg);
+  }
+  .group-swatch {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+  .group-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  .agent-item {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+  }
+  .agent-item.compact {
+    width: auto;
+    justify-content: center;
+  }
+  .agent-row {
+    box-sizing: border-box;
+    flex: 1;
+    min-width: 0;
     height: 34px;
     display: flex;
     align-items: center;
@@ -495,10 +657,32 @@
     color: var(--text);
   }
   .agent-row.compact {
+    flex: none;
     width: 34px;
     height: 34px;
     justify-content: center;
     padding: 0;
+  }
+  .agent-edit {
+    flex: none;
+    width: 26px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    opacity: 0.7;
+  }
+  .agent-item:hover .agent-edit,
+  .agent-edit:hover,
+  .agent-edit:focus-visible {
+    background: var(--hover);
+    color: var(--text);
+    opacity: 1;
   }
   .agent-name {
     flex: 1;

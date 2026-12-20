@@ -272,6 +272,9 @@ pub struct AgentConfig {
     pub name: String,
     #[serde(default = "default_agent_kind")]
     pub kind: AgentKind,
+    /// Shared tunnel group/folder (PLAN.md §4.1), same groups as forwards.
+    #[serde(default)]
+    pub group_id: Option<String>,
     #[serde(default)]
     pub forward_id: Option<String>,
     pub url: String,
@@ -285,6 +288,10 @@ pub struct AgentConfig {
 pub struct AgentInput {
     pub name: String,
     pub kind: AgentKind,
+    /// Group id; `Some("")` explicitly ungroups a forward-backed agent when
+    /// the forward has a group, `None` inherits a chosen forward's group.
+    #[serde(default)]
+    pub group_id: Option<String>,
     #[serde(default)]
     pub forward_id: Option<String>,
     pub url: String,

@@ -423,3 +423,14 @@ export async function removeAgent(agentId: string): Promise<void> {
 export function findAgent(agentId: string): AgentConfig | null {
   return get(agents).find((a) => a.id === agentId) ?? null;
 }
+
+/**
+ * Return from a canvas to the agent list (cards). Clicking "Agents" in the left
+ * menu while already on Agents shows the list of configured agents (with Add);
+ * loaded canvases are hidden, not destroyed, so selecting one again is instant.
+ */
+export function showAgentList(): void {
+  if (canvasHost) void canvasHost.hideAll().catch(() => {});
+  activeAgentId.set(null);
+  agentLinkBarOpen.set(false);
+}

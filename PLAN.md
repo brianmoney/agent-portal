@@ -313,6 +313,42 @@ switching agents took several clicks, and there was no glanceable agent state.
     backend has no agent credentials (tokens are never stored, PLAN §3.5). A true
     "question" indicator would need an agent-specific authenticated status API
     (or a sanitized read from the canvas page) as a follow-up.
+### Agent groups, rail list return and edit shortcut (2026-12-20)
+
+Feedback: clicking Agents while already there should show the agent list (+);
+the left list needs a `...` edit shortcut; agents should share the connection
+groups and list/collapse them in the left menu.
+
+- **Clicking Agents while already on Agents** (with a canvas open) now calls
+  `showAgentList()` in `agentWorkspace.ts`: it hides, but does not destroy, the
+  loaded canvases and clears the active agent, so the Agents view shows the
+  configured-agent cards again with Add. Picking an agent is still instant.
+- **Rail `...` edit shortcut**: each non-compact agent row has a `...` button
+  (`requestEditAgent`) that opens the Edit agent dialog. Like Add it switches to
+  the Agents view from another view, and opens the dialog over the current
+  canvas; the pairing link is still never saved.
+- **Shared agent groups** (same `TunnelGroup` list as Connections):
+  - `AgentConfig`/`AgentInput` gain `groupId` (Rust `#[serde(default)]`, so old
+    configs load as Ungrouped). `ops::agents::validate_input` checks the group
+    exists and, when `groupId` is omitted, **inherits the chosen forward's
+    group**; `Some("")` explicitly means Ungrouped. A forward-backed agent must
+    still use its forward's loopback listener; a direct tailnet-host URL leaves
+    forward unset.
+  - `ops::groups::delete_group` now also clears `groupId` on agents assigned
+    to the deleted group (not only forwards) and persists/emits agents changed.
+  - `AgentFormDialog` has a Group select (Ungrouped + shared groups). Choosing
+    a forward sets its group; "Create agent..." from a Connections row passes
+    the forward's group in the draft; the Connections group-delete confirm
+    counts both tunnels and agents. Frontend type `AgentInput.groupId` is
+    optional; `agentGroups.ts` (`groupAgentSections`) groups agents in display
+    order with unknown/ungrouped last.
+  - The left rail lists agents under collapsible group rows (chevron + swatch +
+    name), and the Agents cards view uses the same collapsible sections. Group
+    collapse is persisted on the shared group via `update_group` (same state as
+    Connections); in compact mode the left rail stays a flat dot list.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (262, including 4
+  `agentGroups` tests), `pnpm build`, `cargo check`, `cargo check --tests`,
+  `cargo build` green.
 ### Agents in the global left rail (2026-12-20)
 
 Next feedback: the internal Agents rail was wasting space; the agent list now

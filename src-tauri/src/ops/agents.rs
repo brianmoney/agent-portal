@@ -205,9 +205,28 @@ fn validate_input(
         .map_err(|e| AppError::InvalidInput(format!("invalid agent URL: {e}")))?;
     let health_path = normalize_health_path(&input.health_path)?;
     check_forward_listener(state, &parsed, input.forward_id.as_deref())?;
+
+    // Groups are shared with connections/forwards. Choosing a forward with a
+    // group makes the agent inherit it unless a group was given explicitly;
+    // `Some("")` is an explicit move to Ungrouped.
+    let group_id = match input.group_id.as_deref().map(str::trim) {
+        Some("") => None,
+        Some(gid) => {
+            if !state.groups_snapshot().iter().any(|g| g.id == gid) {
+                return Err(AppError::NotFound(format!("group {gid}")));
+            }
+            Some(gid.to_string())
+        }
+        None => match input.forward_id.as_deref() {
+            Some(id) => state.get_config(id).and_then(|f| f.group_id),
+            None => None,
+        },
+    };
+
     Ok(AgentInput {
         name,
         kind: input.kind,
+        group_id,
         forward_id: input.forward_id,
         url,
         health_path,
@@ -219,6 +238,7 @@ fn config_from_input(id: String, input: AgentInput) -> AgentConfig {
         id,
         name: input.name,
         kind: input.kind,
+        group_id: input.group_id,
         forward_id: input.forward_id,
         url: input.url,
         health_path: input.health_path,

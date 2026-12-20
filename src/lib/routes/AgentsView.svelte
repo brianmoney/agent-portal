@@ -9,9 +9,23 @@
    */
   import { onDestroy, onMount, tick } from "svelte";
   import { get } from "svelte/store";
-  import type { AgentConfig, AgentInput, AgentKind } from "../types";
-  import { agents, agentDraft, agentAddRequested } from "../stores/agents";
+  import type {
+    AgentConfig,
+    AgentInput,
+    AgentKind,
+    TunnelGroup,
+  } from "../types";
+  import {
+    agents,
+    agentDraft,
+    agentAddRequested,
+    agentEditRequest,
+  } from "../stores/agents";
   import { forwards } from "../stores/forwards";
+  import { groups } from "../stores/groups";
+  import { updateGroup } from "../ipc";
+  import { groupAgentSections } from "../agentGroups";
+  import { groupColorVar } from "../ui/groupColors";
   import { canvasHost } from "../canvas";
   import { isWeb } from "../runtime";
   import {
@@ -71,6 +85,39 @@
       agentAddRequested.set(false);
     }
   });
+
+  // The left rail's agent "…" button requests the Edit agent dialog.
+  $effect(() => {
+    const req = $agentEditRequest;
+    if (!req) return;
+    agentEditRequest.set(null);
+    void (async () => {
+      await tick();
+      const agent = findAgent(req.agentId);
+      if (agent) form = { mode: "edit", agent };
+    })();
+  });
+
+  // Agents share their groups with connections (PLAN.md §4). Cards are shown
+  // under the same collapsible group sections as the left rail.
+  const sections = $derived(groupAgentSections($agents, $groups));
+  let ungroupedCollapsed = $state(false);
+
+  async function toggleSection(group: TunnelGroup | null): Promise<void> {
+    if (!group) {
+      ungroupedCollapsed = !ungroupedCollapsed;
+      return;
+    }
+    try {
+      await updateGroup(group.id, {
+        name: group.name,
+        color: group.color,
+        collapsed: !group.collapsed,
+      });
+    } catch (e) {
+      pushToast(`Group update failed: ${message(e)}`, { tone: "error" });
+    }
+  }
 
   // The left rail's agent row asks this view to open/switch that agent.
   $effect(() => {
@@ -221,96 +268,131 @@
       </div>
     {:else}
       <div class="list">
-        {#each $agents as agent (agent.id)}
-          {@const st = $agentLaunchState[agent.id]}
-          {@const busy = $launchingAgentId === agent.id}
-          <article class="card" data-agent-id={agent.id}>
-            <header class="card-head">
-              <h2 class="card-name">{agent.name}</h2>
-              <span class="kind">{KIND_LABEL[agent.kind]}</span>
-            </header>
-            <dl class="meta">
-              <div>
-                <dt>Tunnel</dt>
-                <dd>{forwardLabel(agent)}</dd>
-              </div>
-              <div>
-                <dt>URL</dt>
-                <dd class="mono">{agent.url}</dd>
-              </div>
-            </dl>
-
-            {#if st}
-              <div
-                class="state"
-                class:ok={st.phase === "ready"}
-                class:warn={st.phase === "needsSignIn"}
-                class:bad={st.phase === "unreachable"}
-                role="status"
+        {#each sections as section (section.group?.id ?? "__ungrouped__")}
+          {@const group = section.group}
+          {@const collapsed = group ? group.collapsed : ungroupedCollapsed}
+          <section
+            class="group-section"
+            aria-label={group?.name ?? "Ungrouped"}
+          >
+            {#if group || $groups.length > 0}
+              <button
+                type="button"
+                class="group-toggle"
+                aria-expanded={!collapsed}
+                onclick={() => void toggleSection(group)}
               >
-                {#if st.phase === "preparing"}
-                  <Icon name="clock" size={14} />
-                  <span>Connecting tunnel and checking the agent…</span>
-                {:else if st.phase === "ready"}
-                  <Icon name="check" size={14} />
+                <span class="group-chev" class:collapsed aria-hidden="true">
+                  <Icon name="chevron-down" size={14} />
+                </span>
+                {#if group}
                   <span
-                    >Ready{st.httpStatus
-                      ? ` (HTTP ${st.httpStatus})`
-                      : ""}</span
-                  >
-                {:else if st.phase === "needsSignIn"}
-                  <Icon name="info" size={14} />
-                  <span>
-                    Reachable — sign-in needed{st.httpStatus
-                      ? ` (HTTP ${st.httpStatus})`
-                      : ""}
-                  </span>
-                {:else if st.phase === "unreachable"}
-                  <Icon name="alert-triangle" size={14} />
-                  <span>{st.error}</span>
+                    class="group-swatch"
+                    style="background: {groupColorVar(group.color)}"
+                    aria-hidden="true"
+                  ></span>
                 {/if}
-              </div>
+                <span class="group-name">{group?.name ?? "Ungrouped"}</span>
+                <span class="group-count">{section.agents.length}</span>
+              </button>
             {/if}
 
-            <div class="actions">
-              <Button
-                variant="primary"
-                size="sm"
-                iconLeft="monitor"
-                loading={busy}
-                disabled={busy || isWeb}
-                onclick={() => void runAgent(agent, "canvas")}
-              >
-                Open in canvas
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                iconLeft="play"
-                disabled={busy}
-                onclick={() => void runAgent(agent, "browser")}
-              >
-                Open
-              </Button>
-              <span class="spacer"></span>
-              <Button
-                variant="ghost"
-                size="sm"
-                iconOnly="pencil"
-                ariaLabel={`Edit ${agent.name}`}
-                title="Edit agent"
-                onclick={() => (form = { mode: "edit", agent })}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                iconOnly="trash"
-                ariaLabel={`Delete ${agent.name}`}
-                title="Delete agent"
-                onclick={() => (confirmTarget = agent)}
-              />
-            </div>
-          </article>
+            {#if !collapsed}
+              <div class="cards">
+                {#each section.agents as agent (agent.id)}
+                  {@const st = $agentLaunchState[agent.id]}
+                  {@const busy = $launchingAgentId === agent.id}
+                  <article class="card" data-agent-id={agent.id}>
+                    <header class="card-head">
+                      <h2 class="card-name">{agent.name}</h2>
+                      <span class="kind">{KIND_LABEL[agent.kind]}</span>
+                    </header>
+                    <dl class="meta">
+                      <div>
+                        <dt>Tunnel</dt>
+                        <dd>{forwardLabel(agent)}</dd>
+                      </div>
+                      <div>
+                        <dt>URL</dt>
+                        <dd class="mono">{agent.url}</dd>
+                      </div>
+                    </dl>
+
+                    {#if st}
+                      <div
+                        class="state"
+                        class:ok={st.phase === "ready"}
+                        class:warn={st.phase === "needsSignIn"}
+                        class:bad={st.phase === "unreachable"}
+                        role="status"
+                      >
+                        {#if st.phase === "preparing"}
+                          <Icon name="clock" size={14} />
+                          <span>Connecting tunnel and checking the agent…</span>
+                        {:else if st.phase === "ready"}
+                          <Icon name="check" size={14} />
+                          <span
+                            >Ready{st.httpStatus
+                              ? ` (HTTP ${st.httpStatus})`
+                              : ""}</span
+                          >
+                        {:else if st.phase === "needsSignIn"}
+                          <Icon name="info" size={14} />
+                          <span>
+                            Reachable — sign-in needed{st.httpStatus
+                              ? ` (HTTP ${st.httpStatus})`
+                              : ""}
+                          </span>
+                        {:else if st.phase === "unreachable"}
+                          <Icon name="alert-triangle" size={14} />
+                          <span>{st.error}</span>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    <div class="actions">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        iconLeft="monitor"
+                        loading={busy}
+                        disabled={busy || isWeb}
+                        onclick={() => void runAgent(agent, "canvas")}
+                      >
+                        Open in canvas
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        iconLeft="play"
+                        disabled={busy}
+                        onclick={() => void runAgent(agent, "browser")}
+                      >
+                        Open
+                      </Button>
+                      <span class="spacer"></span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly="pencil"
+                        ariaLabel={`Edit ${agent.name}`}
+                        title="Edit agent"
+                        onclick={() => (form = { mode: "edit", agent })}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconOnly="trash"
+                        ariaLabel={`Delete ${agent.name}`}
+                        title="Delete agent"
+                        onclick={() => (confirmTarget = agent)}
+                      />
+                    </div>
+                  </article>
+                {/each}
+              </div>
+            {/if}
+          </section>
         {/each}
       </div>
     {/if}
@@ -323,6 +405,7 @@
     agent={form.agent}
     draft={form.draft ?? null}
     forwards={$forwards}
+    groups={$groups}
     onSaved={onAgentSaved}
     onClose={() => (form = null)}
   />
@@ -452,11 +535,73 @@
     min-height: 0;
     min-width: 0;
     overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-5);
+    padding: var(--sp-4);
+  }
+  .group-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+  .group-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    align-self: flex-start;
+    max-width: 100%;
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    font-size: var(--fs-body-sm);
+    font-weight: 600;
+  }
+  .group-toggle:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .group-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+  .group-chev {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+    transition: transform var(--dur-fast) var(--ease-standard);
+  }
+  .group-chev.collapsed {
+    transform: rotate(-90deg);
+  }
+  .group-swatch {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+  }
+  .group-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .group-count {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: var(--fs-mono-sm);
+    color: var(--text-3);
+  }
+  .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
     align-content: start;
     gap: var(--sp-4);
-    padding: var(--sp-4);
   }
   .card {
     display: flex;

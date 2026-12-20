@@ -138,6 +138,8 @@ export interface AgentConfig {
   id: string;
   name: string;
   kind: AgentKind;
+  /** Shared group/folder id (same groups as connections/forwards); null = Ungrouped. */
+  groupId: string | null;
   /** Forward id to connect first; null opens `url` directly. */
   forwardId: string | null;
   url: string;
@@ -145,8 +147,13 @@ export interface AgentConfig {
   healthPath: string;
 }
 
-/** Create/update payload for an agent — no `id`. */
-export type AgentInput = Omit<AgentConfig, "id">;
+/**
+ * Create/update payload for an agent — no `id`. `groupId` omitted (or null)
+ * inherits the chosen forward's group; `""` explicitly moves it to Ungrouped.
+ */
+export type AgentInput = Omit<AgentConfig, "id" | "groupId"> & {
+  groupId?: string | null;
+};
 
 export type AgentStatus = "ready" | "needsSignIn" | "unreachable";
 

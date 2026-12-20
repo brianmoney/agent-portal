@@ -10,6 +10,7 @@
     AgentInput,
     AgentKind,
     ForwardConfig,
+    TunnelGroup,
   } from "../types";
   import { splitAgentUrl } from "../agentUrl";
   import { createAgent, updateAgent } from "../ipc";
@@ -25,6 +26,8 @@
     /** Prefill from a Connections row's "Create agent…" action. */
     draft?: AgentInput | null;
     forwards: ForwardConfig[];
+    /** Shared tunnel groups (same groups as connections; PLAN.md §4). */
+    groups?: TunnelGroup[];
     /** Called after a successful save; `pairingUrl` is never persisted. */
     onSaved?: (agent: AgentConfig, pairingUrl: string | null) => void;
     onClose: () => void;
@@ -35,6 +38,7 @@
     agent,
     draft = null,
     forwards,
+    groups = [],
     onSaved,
     onClose,
   }: Props = $props();
@@ -47,6 +51,15 @@
   let kind = $state<AgentKind>(agent?.kind ?? draft?.kind ?? "web");
   // svelte-ignore state_referenced_locally
   let forwardId = $state(agent?.forwardId ?? draft?.forwardId ?? "");
+  // Shared group; a new/draft agent inherits its chosen forward's group.
+  // svelte-ignore state_referenced_locally
+  let groupId = $state(
+    agent
+      ? (agent?.groupId ?? "")
+      : (draft?.groupId ??
+          forwards.find((f) => f.id === (draft?.forwardId ?? ""))?.groupId ??
+          ""),
+  );
   // svelte-ignore state_referenced_locally
   let url = $state(agent?.url ?? draft?.url ?? "");
   // svelte-ignore state_referenced_locally
@@ -60,6 +73,13 @@
     { value: "opencode", label: "OpenCode" },
     { value: "web", label: "Web agent" },
   ];
+
+  const groupOptions = $derived([
+    { value: "", label: "Ungrouped" },
+    ...[...groups]
+      .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+      .map((g) => ({ value: g.id, label: g.name })),
+  ]);
 
   const forwardOptions = $derived([
     { value: "", label: "None — direct URL" },
@@ -86,6 +106,8 @@
     const f = forwards.find((x) => x.id === value);
     if (f) {
       url = `http://127.0.0.1:${f.localPort}/`;
+      // Agents share groups with connections: inherit the forward's group.
+      groupId = f.groupId ?? "";
     }
   }
 
@@ -96,6 +118,7 @@
     const input: AgentInput = {
       name: trimmed,
       kind,
+      groupId,
       forwardId: forwardId === "" ? null : forwardId,
       url: split.base,
       healthPath: healthPath.trim() || "/",
@@ -170,8 +193,23 @@
       />
       <p class="help">
         Picked when the agent runs on another host. The portal connects this
-        forward and waits for it before opening the agent. Choose “None” for an
-        agent already reachable at a local address.
+        forward and waits for it before opening the agent. Choosing a forward
+        with a group gives the agent the same group. Choose “None” for an agent
+        already reachable at a local address.
+      </p>
+    </div>
+
+    <div class="row">
+      <label class="lbl" for="agent-group">Group</label>
+      <Select
+        id="agent-group"
+        ariaLabel="Group"
+        value={groupId}
+        options={groupOptions}
+        onchange={(v) => (groupId = v)}
+      />
+      <p class="help">
+        Shared with connections. Groups are collapsible in the left menu.
       </p>
     </div>
 
