@@ -12,7 +12,9 @@
   import Button from "../components/ui/Button.svelte";
   import Icon from "../components/ui/Icon.svelte";
 
-  const DEFAULT_URL = "http://127.0.0.1:43080/";
+  // The step-0 test agent (`node scripts/spike-dummy.mjs`, started together by
+  // `scripts/dev-spike.ps1`). Real DSH/OpenCode URLs replace this in M1.
+  const DEFAULT_URL = "http://127.0.0.1:43181/";
 
   let url = $state(DEFAULT_URL);
   let pane = $state<HTMLDivElement | null>(null);
@@ -108,7 +110,7 @@
     <h1 class="title">Agents</h1>
     <p class="subtitle">
       Spike canvas — a native child webview over the tunnel engine. Loopback
-      URLs only.
+      URLs only; a missing scheme defaults to http://.
     </p>
   </header>
 

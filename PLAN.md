@@ -188,9 +188,33 @@ on a non-interactive window station (`W\D`), so the app window created by a shel
 is never shown on the user's desktop and WebView2 does not instantiate for it. Launching
 via a scheduled task / `explorer.exe` did not change that. The child-webview canvas,
 DSH/OpenCode sign-in and cookie persistence across restart therefore still need one
-manual interactive run: `pnpm tauri dev` from a terminal on the desktop, open the Agents
-tab, enter the loopback URL, click "Open in canvas". The dummy cookie-gated server used
-for the test lives at `..\.build-tmp\spike\auth-dummy.mjs` (port 43181; not in the repo).
+manual interactive run.
+
+**How to run the step-0 test:** from an interactive terminal in the repo,
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+. .\scripts\cargo-env.ps1
+.\scripts\dev-spike.ps1
+```
+
+`scripts/dev-spike.ps1` starts the self-contained cookie-gated dummy agent
+(`scripts/spike-dummy.mjs`, `http://127.0.0.1:43181/`) and then runs `pnpm tauri dev`;
+on exit it stops the dummy. In the app's **Agents** tab, click **Open in canvas** with
+the default URL: the pane should show "DUMMY AGENT — SIGNED OUT". Open
+`http://127.0.0.1:43181/login` and click Reload: "DUMMY AGENT — SIGNED IN". Reload
+the app window: it should remain signed in. The dummy logs requests (no secrets) to
+`%TEMP%\agent-portal-dummy.log`.
+
+- On the first run the user entered `127.0.0.1:43181` while the earlier dummy server
+  (started from a tool background shell, outside the repo) was no longer listening, so
+  opening the canvas had nothing to load. The dummy server is now self-contained and
+  started with the app by `scripts/dev-spike.ps1`.
+- `parse_loopback_url` now accepts a scheme-less `host:port` (defaults to `http://`),
+  normalises `localhost` to `127.0.0.1` (origin-scoped session cookies), and validates
+  credentials. `canvas_open` is async and probes the port over TCP first, returning
+  `connection` error "nothing is listening on 127.0.0.1:43181 — start the agent or
+  bring its tunnel up first" instead of showing a blank/dead WebView2 page.
 
 Findings that changed the plan:
 
@@ -206,8 +230,8 @@ Findings that changed the plan:
   crashes with EBUSY on MSVC's transient `.tmp` files. `scripts/cargo-env.ps1` sets all
   of this up; PowerShell execution policy requires
   `Set-ExecutionPolicy -Scope Process Bypass` to dot-source it.
-- `index.html`/window/tray strings still say "Tunnel Pilot" in places (tray tooltip,
-  startup log, About item); product naming pass can come with the M1 UI work.
+- Window/tray strings still say "Tunnel Pilot" in places (tray tooltip, startup log,
+  About item); product naming pass can come with the M1 UI work.
 - **Opening `http://localhost:1420/` in a browser is not the app.** That is the Vite dev
   server URL; upstream's bundle treats any plain browser as `tunnel-pilot-cli --web` and
   shows its admin-password login. Agent Portal is desktop-only, so `main.ts` now mounts a

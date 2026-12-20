@@ -9,6 +9,8 @@
 //! webviews, agent config validation, lifecycle tied to the Agents view /
 //! Android WebView later). The frontend drives it through `src/lib/canvas.ts`.
 
+use std::time::Duration;
+
 use tauri::webview::{PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
@@ -17,12 +19,32 @@ use crate::error::{AppError, Result};
 /// Label of the (single, spike) child webview.
 pub const CANVAS_LABEL: &str = "agent-canvas";
 
-/// Parse and validate a canvas URL. The spike only allows plain HTTP(S) to
+/// How long `canvas_open` waits for the agent's port to accept a TCP
+/// connection before telling the user nothing is listening.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Parse and normalise a canvas URL. The spike only allows plain HTTP(S) to
 /// loopback hosts — the same constraint the configured-agent MVP will enforce
 /// against `agent.url` (and later the pasted sign-in link's origin).
+///
+/// Accepts what a person types: a missing scheme defaults to `http://`, and
+/// `localhost` is rewritten to `127.0.0.1` because agent sessions are
+/// origin-scoped (a `localhost` session is a different origin from
+/// `127.0.0.1`, PLAN.md §3).
 fn parse_loopback_url(raw: &str) -> Result<Url> {
-    let parsed = Url::parse(raw.trim())
-        .map_err(|e| AppError::InvalidInput(format!("invalid agent URL: {e}")))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "enter an agent URL, e.g. http://127.0.0.1:43181/".into(),
+        ));
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let mut parsed = Url::parse(&with_scheme)
+        .map_err(|e| AppError::InvalidInput(format!("invalid agent URL '{raw}': {e}")))?;
     match parsed.scheme() {
         "http" | "https" => {}
         other => {
@@ -31,21 +53,56 @@ fn parse_loopback_url(raw: &str) -> Result<Url> {
             )))
         }
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::InvalidInput("agent URL has no host".into()))?;
-    let loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
-    if !loopback {
-        return Err(AppError::InvalidInput(format!(
-            "agent URL host '{host}' is not a loopback address; forwards expose agents on 127.0.0.1"
-        )));
-    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(AppError::InvalidInput(
             "agent URL must not embed credentials".into(),
         ));
     }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::InvalidInput("agent URL has no host".into()))?
+        .to_string();
+    match host.as_str() {
+        "localhost" => {
+            parsed
+                .set_host(Some("127.0.0.1"))
+                .map_err(|_| AppError::InvalidInput("could not normalise localhost".into()))?;
+        }
+        "127.0.0.1" | "::1" | "[::1]" => {}
+        _ => {
+            return Err(AppError::InvalidInput(format!(
+                "agent URL host '{host}' is not loopback; agents are reached at 127.0.0.1 through a tunnel"
+            )))
+        }
+    }
     Ok(parsed)
+}
+
+/// Fail fast with a clear message when nothing listens on the agent's port, so
+/// "Open in canvas" never looks like it did nothing (a dead WebView2 page) and
+/// reports the tunnel/agent problem instead.
+async fn ensure_listening(parsed: &Url) -> Result<()> {
+    let host = parsed.host_str().unwrap_or("127.0.0.1");
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let addrs = parsed
+        .socket_addrs(|| None)
+        .map_err(|e| AppError::Connection(format!("cannot resolve {host}:{port}: {e}")))?;
+    if addrs.is_empty() {
+        return Err(AppError::Connection(format!(
+            "cannot resolve {host}:{port}"
+        )));
+    }
+    let mut last_error = String::from("connection refused");
+    for addr in addrs {
+        match tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(_stream)) => return Ok(()),
+            Ok(Err(e)) => last_error = e.to_string(),
+            Err(_) => last_error = String::from("timed out"),
+        }
+    }
+    Err(AppError::Connection(format!(
+        "nothing is listening on {host}:{port} ({last_error}) — start the agent or bring its tunnel up first"
+    )))
 }
 
 fn check_size(width: f64, height: f64) -> Result<()> {
@@ -59,8 +116,11 @@ fn check_size(width: f64, height: f64) -> Result<()> {
 
 /// Open (or replace) the spike canvas at a position/size relative to the main
 /// window's client area (logical pixels, same space as the Svelte viewport).
+///
+/// Async on purpose: `Window::add_child` builds the webview on the main thread
+/// and waits for it, and this command also awaits the loopback TCP probe.
 #[tauri::command]
-pub fn canvas_open(
+pub async fn canvas_open(
     app: AppHandle,
     url: String,
     x: f64,
@@ -73,6 +133,7 @@ pub fn canvas_open(
     if !x.is_finite() || !y.is_finite() {
         return Err(AppError::InvalidInput("canvas position must be finite".into()));
     }
+    ensure_listening(&parsed).await?;
 
     // Replace any existing child webview (one canvas in the spike).
     if let Some(existing) = app.get_webview(CANVAS_LABEL) {
