@@ -13,6 +13,7 @@
 
 import { invoke } from "./transport";
 import type {
+  AgentActivityView,
   AgentConfig,
   AgentInput,
   AgentLaunch,
@@ -270,3 +271,10 @@ export const prepareAgent = (id: string): Promise<AgentLaunch> =>
 /** Open a loopback agent URL in the OS default browser. */
 export const openAgentUrl = (url: string): Promise<void> =>
   invoke("open_agent_url", { url });
+
+/**
+ * Passive activity for the sidebar dots: probes direct / connected-forward
+ * agents with a short timeout and never connects a tunnel or saves anything.
+ */
+export const getAgentActivity = (): Promise<AgentActivityView[]> =>
+  invoke("get_agent_activity");

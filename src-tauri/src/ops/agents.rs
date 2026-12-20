@@ -18,7 +18,8 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::ssh::engine;
 use crate::state::models::{
-    AgentConfig, AgentInput, AgentLaunch, AgentStatus, ForwardConfig, ForwardStatus,
+    AgentActivityStatus, AgentActivityView, AgentConfig, AgentInput, AgentLaunch, AgentStatus,
+    ForwardConfig, ForwardStatus,
 };
 use crate::state::AppState;
 
@@ -27,6 +28,10 @@ const TUNNEL_WAIT: Duration = Duration::from_secs(15);
 
 /// Health probe timeout (connect + answer). Loopback agents answer instantly.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Shorter timeout for the passive sidebar activity sampler (2 s) so a poll
+/// never waits long on a dead direct URL.
+const ACTIVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Normalise and validate a stored agent URL (PLAN.md §4.1):
 /// - a missing scheme defaults to `http://`;
@@ -370,14 +375,22 @@ fn status_word(status: ForwardStatus) -> &'static str {
 /// Probe `GET <origin><healthPath>` once (PLAN.md §4.2 step 2):
 /// 2xx/3xx → ready; 401/403 → needs sign-in; anything else → unreachable.
 async fn probe(base: &Url, health_path: &str) -> (AgentStatus, Option<u16>, Option<String>) {
+    probe_with(base, health_path, PROBE_TIMEOUT).await
+}
+
+async fn probe_with(
+    base: &Url,
+    health_path: &str,
+    timeout: Duration,
+) -> (AgentStatus, Option<u16>, Option<String>) {
     let mut url = base.clone();
     url.set_path(health_path);
     url.set_query(None);
     url.set_fragment(None);
 
     let client = match reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        .connect_timeout(PROBE_TIMEOUT)
+        .timeout(timeout)
+        .connect_timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
@@ -408,16 +421,146 @@ async fn probe(base: &Url, health_path: &str) -> (AgentStatus, Option<u16>, Opti
         }
         Err(e) => {
             let message = if e.is_timeout() {
-                format!(
-                    "the agent did not answer within {} s",
-                    PROBE_TIMEOUT.as_secs()
-                )
+                format!("the agent did not answer within {} s", timeout.as_secs())
             } else {
                 format!("could not reach the agent at {health_path}: {e}")
             };
             (AgentStatus::Unreachable, None, Some(message))
         }
     }
+}
+
+/// Passive sidebar activity for every saved agent (PLAN.md §4.3): probes
+/// connected-forward and direct agents concurrently with a short timeout, and
+/// never connects/disconnects a tunnel or persists anything. Any HTTP answer
+/// (2xx/3xx/401/403) counts as reachable `ready`; a 5xx / network failure is
+/// `unreachable`; a forward that is down is `tunnelDown`.
+pub async fn activity(state: &std::sync::Arc<AppState>) -> Vec<AgentActivityView> {
+    let agents = state.agents_snapshot();
+    let mut out: Vec<Option<AgentActivityView>> = (0..agents.len()).map(|_| None).collect();
+    let mut probes = tokio::task::JoinSet::new();
+
+    for (index, agent) in agents.iter().enumerate() {
+        let normalized = match normalize_url(&agent.url) {
+            Ok(url) => url,
+            Err(e) => {
+                out[index] = Some(AgentActivityView {
+                    agent_id: agent.id.clone(),
+                    status: AgentActivityStatus::Unreachable,
+                    http_status: None,
+                    error: Some(e.to_string()),
+                });
+                continue;
+            }
+        };
+        let health_path = match normalize_health_path(&agent.health_path) {
+            Ok(path) => path,
+            Err(e) => {
+                out[index] = Some(AgentActivityView {
+                    agent_id: agent.id.clone(),
+                    status: AgentActivityStatus::Unreachable,
+                    http_status: None,
+                    error: Some(e.to_string()),
+                });
+                continue;
+            }
+        };
+        if let Some(forward_id) = agent.forward_id.as_deref() {
+            let Some(forward) = state.get_config(forward_id) else {
+                out[index] = Some(AgentActivityView {
+                    agent_id: agent.id.clone(),
+                    status: AgentActivityStatus::TunnelDown,
+                    http_status: None,
+                    error: Some(format!("forward '{forward_id}' no longer exists")),
+                });
+                continue;
+            };
+            match state.registry.current_status(forward_id) {
+                Some(ForwardStatus::Connected) => {}
+                Some(ForwardStatus::Connecting | ForwardStatus::Disconnecting) => {
+                    out[index] = Some(AgentActivityView {
+                        agent_id: agent.id.clone(),
+                        status: AgentActivityStatus::Connecting,
+                        http_status: None,
+                        error: Some(format!("tunnel '{}' is connecting", forward.name)),
+                    });
+                    continue;
+                }
+                Some(ForwardStatus::Error) => {
+                    out[index] = Some(AgentActivityView {
+                        agent_id: agent.id.clone(),
+                        status: AgentActivityStatus::Unreachable,
+                        http_status: None,
+                        error: Some(tunnel_error_message(state, forward_id)),
+                    });
+                    continue;
+                }
+                Some(ForwardStatus::Disconnected) | None => {
+                    out[index] = Some(AgentActivityView {
+                        agent_id: agent.id.clone(),
+                        status: AgentActivityStatus::TunnelDown,
+                        http_status: None,
+                        error: Some(format!(
+                            "tunnel '{}' is disconnected; open the agent to connect it",
+                            forward.name
+                        )),
+                    });
+                    continue;
+                }
+            }
+        }
+        let base = match Url::parse(&normalized) {
+            Ok(base) => base,
+            Err(e) => {
+                out[index] = Some(AgentActivityView {
+                    agent_id: agent.id.clone(),
+                    status: AgentActivityStatus::Unreachable,
+                    http_status: None,
+                    error: Some(format!("invalid agent URL: {e}")),
+                });
+                continue;
+            }
+        };
+        let agent_id = agent.id.clone();
+        probes.spawn(async move {
+            let (status, http_status, error) =
+                probe_with(&base, &health_path, ACTIVITY_PROBE_TIMEOUT).await;
+            let status = match status {
+                // An HTTP response proves the agent is reachable; 401/403 only
+                // means the portal's cookie-less probe is unauthenticated.
+                AgentStatus::Ready | AgentStatus::NeedsSignIn => AgentActivityStatus::Ready,
+                AgentStatus::Unreachable => AgentActivityStatus::Unreachable,
+            };
+            (
+                index,
+                AgentActivityView {
+                    agent_id,
+                    status,
+                    http_status,
+                    error,
+                },
+            )
+        });
+    }
+
+    while let Some(joined) = probes.join_next().await {
+        if let Ok((index, view)) = joined {
+            out[index] = Some(view);
+        }
+    }
+
+    agents
+        .iter()
+        .enumerate()
+        .map(|(index, agent)| {
+            out[index].take().unwrap_or_else(|| AgentActivityView {
+                agent_id: agent.id.clone(),
+                status: AgentActivityStatus::Unreachable,
+                http_status: None,
+                error: Some("activity probe did not finish".into()),
+            })
+        })
+        .collect()
 }
 
 /// Bring the agent's tunnel up (if it has one) and probe it. Never returns a

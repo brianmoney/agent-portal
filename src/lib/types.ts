@@ -161,6 +161,17 @@ export interface AgentLaunch {
   error: string | null;
 }
 
+/** Passive sidebar activity: no tunnel connect, just a short health probe. */
+export type AgentActivityStatus =
+  "ready" | "unreachable" | "tunnelDown" | "connecting";
+
+export interface AgentActivityView {
+  agentId: string;
+  status: AgentActivityStatus;
+  httpStatus: number | null;
+  error: string | null;
+}
+
 // --- Settings (spec 04 §3) ---
 
 export type ThemeMode = "system" | "light" | "dark";

@@ -278,6 +278,44 @@ manual interactive run.
   `cargo check --no-default-features --features server` green. `cargo test` is
   still blocked by status `0xc0000139` (above); `cargo clippy` is not installed
   for the stable MSVC toolchain here.
+### Canvas workspace ergonomics + activity dots (2026-12-20)
+
+First M1 run feedback: the Agents header/subtitle and top URL bar wasted space,
+switching agents took several clicks, and there was no glanceable agent state.
+
+- **Layout**: the Agents view is now a workspace: a narrow left agent rail (184px,
+  collapsible to 52px; preference in `localStorage` key
+  `agent-portal.agentRailCollapsed`) plus the main stage. Clicking an agent row
+  switches the canvas in one click (it runs `prepare_agent`; the active agent is
+  highlighted; a pulsing dot shows while connecting). The Agents title/subtitle
+  and the permanent top URL bar are gone; cards are shown only while no canvas
+  is open. The stage fills the rest of the content area edge to edge (the native
+  webview overlays it).
+- **Pairing link bar only when needed**: it appears while an agent needs
+  sign-in (or when toggled with the key button in the rail), holds the input +
+  Load, and hides once loading succeeds (`markActiveReady()`). After a pairing
+  link loads, the bar's URL resets to the saved base URL; the link is not kept.
+  Rail footer (only while canvas open): Reload, Open in browser, pairing-link
+  toggle, Close.
+- **Activity dots** (DSH-sidebar style): `ops::agents::activity` /
+  `get_agent_activity` is a passive 5-second sample that never connects or
+  disconnects a tunnel and uses the 2s probe timeout. Per-agent mapping:
+  - green: direct / connected-forward agent reachable (any HTTP answer incl.
+    401/403; the portal's probe is cookie-less) or a launch marked ready;
+  - yellow: the portal needs your sign-in (an in-memory `needsSignIn` launch);
+  - red: unreachable (network/5xx) or tunnel error;
+  - gray: tunnel disconnected / forward missing, or not sampled yet;
+  - pulsing gray: tunnel connecting or launch in progress.
+  `AgentActivityStatus` = `ready | unreachable | tunnelDown | connecting`
+  (`AgentActivityView` in `types.ts`/`ipc.ts`).
+  - **Limit:** these dots reflect reachability/sign-in/tunnel activity, not
+    DSH/OpenCode's model-level "question pending / done" state — the portal's
+    backend has no agent credentials (tokens are never stored, PLAN §3.5). A true
+    "question" indicator would need an agent-specific authenticated status API
+    (or a sanitized read from the canvas page) as a follow-up.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (252), `pnpm build`
+  green; `cargo check` green for the new activity command.
+
 - **First M1 interactive run (2026-12-20, owner):** added a Knowledge Forge admin
   UI agent and loaded it in the canvas; pasting the launch web address only after
   launch worked, but the yellow pairing hint stayed up (fixed: see the pairing

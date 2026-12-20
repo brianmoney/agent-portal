@@ -8,7 +8,9 @@ use tauri::State;
 
 use crate::error::AppError;
 use crate::ops::agents as ops;
-use crate::state::models::{AgentConfig, AgentInput, AgentLaunch};
+use crate::state::models::{
+    AgentActivityView, AgentConfig, AgentInput, AgentLaunch,
+};
 use crate::state::AppState;
 
 /// `list_agents` — all saved agent launcher entries.
@@ -59,4 +61,14 @@ pub async fn prepare_agent(
 pub fn open_agent_url(url: String) -> Result<(), AppError> {
     let parsed = crate::canvas::parse_loopback_url(&url)?;
     crate::platform::browser::open_url(parsed.as_str())
+}
+
+/// `get_agent_activity` — passive per-agent activity for the sidebar dots.
+/// Never connects tunnels; connected/direct agents are probed with a short
+/// timeout. Use every few seconds; cheap and read-only.
+#[tauri::command]
+pub async fn get_agent_activity(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<AgentActivityView>, AppError> {
+    Ok(ops::activity(state.inner()).await)
 }

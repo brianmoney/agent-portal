@@ -317,6 +317,32 @@ pub struct AgentLaunch {
     pub error: Option<String>,
 }
 
+/// Coarse per-agent activity reported without a tunnel connect (sidebar dot):
+/// any HTTP answer (including 401/403, which means "reachable, may need
+/// sign-in") is `ready`; a network failure/5xx is `unreachable`; an
+/// unconnected forward is `tunnelDown`; `connecting` while it dials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivityStatus {
+    Ready,
+    Unreachable,
+    TunnelDown,
+    Connecting,
+}
+
+/// One agent's passive activity sample (`get_agent_activity`). `error` is set
+/// for `unreachable` / `tunnelDown` / `connecting` tooltips; no URL query or
+/// token ever reaches it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivityView {
+    pub agent_id: AgentId,
+    pub status: AgentActivityStatus,
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// The 5-state tunnel status (spec 04 §4). `disconnecting` is a real transient
 /// (clicks ignored while in it); `error` allows retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -179,6 +179,7 @@ pub fn run() {
             crate::commands::agents::delete_agent,
             crate::commands::agents::prepare_agent,
             crate::commands::agents::open_agent_url,
+            crate::commands::agents::get_agent_activity,
         ])
         .setup(|app| {
             // The log ring buffer must exist BEFORE tracing init so the layer
