@@ -6,9 +6,10 @@
 //! persisted config document; this module only validates, probes and drives the
 //! existing tunnel engine for forward-backed agents.
 //!
-//! Security: an agent's stored URL is its loopback base URL only. A token or
-//! sign-in link is never accepted into the config (PLAN.md §3.5) — those are
-//! pasted in the canvas at runtime. Nothing here logs a URL with a query.
+//! Security: an agent's stored URL is its base URL only (loopback with its
+//! local port, or an agent's tailnet host). A token or sign-in link is never
+//! accepted into the config (PLAN.md §3.5) — those are pasted in the canvas at
+//! runtime. Nothing here logs a URL with a query.
 
 use std::time::Duration;
 
@@ -35,17 +36,32 @@ const ACTIVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Normalise and validate a stored agent URL (PLAN.md §4.1):
 /// - a missing scheme defaults to `http://`;
-/// - the host MUST be `127.0.0.1` (`localhost` is normalised so the agent
-///   session stays on one origin — cookies are origin-scoped);
-/// - an explicit port is required (each agent has a stable local port);
-/// - no embedded credentials, no query, no fragment: a token or sign-in link is
+/// - a loopback host MUST include its local port (`127.0.0.1:<port>`); `localhost`
+///   is normalised to `127.0.0.1` so the agent session stays on one origin
+///   (cookies are origin-scoped, PLAN.md §3);
+/// - a non-loopback host (an agent's tailnet host, e.g. one used in its ohmydsh
+///   phone-pair `https://<tailnet-host>/app/pair#<code>` link) is accepted as a
+///   saved base URL; HTTPS uses the default 443 port then;
+/// - no embedded credentials, no query, no fragment: a token or pairing link is
 ///   a secret and is never persisted (PLAN.md §3.5).
 fn normalize_url(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(
             "enter the agent's base URL, e.g. http://127.0.0.1:43080/".into(),
         ));
+    }
+    let mut trimmed = match (trimmed.find("https://"), trimmed.find("http://")) {
+        (Some(i), Some(j)) if i.min(j) > 0 => &trimmed[i.min(j)..],
+        (Some(i), None) if i > 0 => &trimmed[i..],
+        (None, Some(j)) if j > 0 => &trimmed[j..],
+        _ => trimmed,
+    };
+    if let Some(end) = trimmed.find(|c: char| c.is_whitespace()) {
+        let cut = &trimmed[..end];
+        trimmed = cut.trim_end_matches(|c: char| {
+            matches!(c, ',' | '.' | ';' | '"' | '\'' | ')' | ']')
+        });
     }
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_string()
@@ -77,17 +93,21 @@ fn normalize_url(raw: &str) -> Result<String, AppError> {
                 .set_host(Some("127.0.0.1"))
                 .map_err(|_| AppError::InvalidInput("could not normalise localhost".into()))?;
         }
-        "127.0.0.1" => {}
-        _ => {
-            return Err(AppError::InvalidInput(format!(
-                "agent URL host '{host}' is not 127.0.0.1; a remote agent is reached through a tunnel forward at 127.0.0.1"
-            )))
+        "127.0.0.1" | "::1" | "[::1]" => {
+            if parsed.port().is_none() {
+                return Err(AppError::InvalidInput(
+                    "loopback agent URL must include its local port, e.g. http://127.0.0.1:43080/".into(),
+                ));
+            }
         }
-    }
-    if parsed.port().is_none() {
-        return Err(AppError::InvalidInput(
-            "agent URL must include its local port, e.g. http://127.0.0.1:43080/".into(),
-        ));
+        _ => {
+            // An explicit non-loopback base URL (e.g. an agent's tailnet host).
+            if parsed.port().is_none() && parsed.scheme() == "http" {
+                return Err(AppError::InvalidInput(
+                    "non-HTTPS agent URL must include its port, e.g. http://<host>:43080/".into(),
+                ));
+            }
+        }
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(AppError::InvalidInput(
@@ -146,6 +166,12 @@ fn check_forward_listener(
     let forward = state
         .get_config(id)
         .ok_or_else(|| AppError::NotFound(format!("forward {id}")))?;
+    if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")) {
+        return Err(AppError::InvalidInput(format!(
+            "a forward-backed agent must use that forward's loopback listener, e.g. http://127.0.0.1:{}/ — leave the tunnel forward unset for a direct tailnet-host URL",
+            forward.local_port
+        )));
+    }
     let port = parsed.port().unwrap_or(0);
     if port != forward.local_port {
         return Err(AppError::InvalidInput(format!(
@@ -627,12 +653,27 @@ mod tests {
     }
 
     #[test]
-    fn rejects_secrets_and_non_loopback_urls() {
+    fn accepts_tailnet_base_urls_without_loopback() {
+        assert_eq!(
+            normalize_url("https://brian-desktop.mastodon-moth.ts.net/").expect("tailnet base"),
+            "https://brian-desktop.mastodon-moth.ts.net/"
+        );
+        assert_eq!(
+            normalize_url("https://brian-desktop.mastodon-moth.ts.net/admin")
+                .expect("tailnet path"),
+            "https://brian-desktop.mastodon-moth.ts.net/admin"
+        );
+    }
+
+    #[test]
+    fn rejects_secrets_and_bad_urls() {
         for bad in [
             "http://127.0.0.1:43080/?token=secret",
+            "https://brian-desktop.mastodon-moth.ts.net/app/pair#A73AlEJfFj_2ngG9FJVvwQ",
             "http://user:pw@127.0.0.1:43080/",
-            "http://tailnet-host:43080/",
+            "http://user:pw@brian-desktop.mastodon-moth.ts.net/",
             "http://127.0.0.1/",
+            "http://tailnet-host:43080/",
             "ftp://127.0.0.1:43080/",
         ] {
             assert!(normalize_url(bad).is_err(), "expected rejection: {bad}");

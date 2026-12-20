@@ -10,6 +10,8 @@
 //! one is shown and repositioned. Reload is an explicit `canvas_navigate`.
 //! The frontend drives this through `src/lib/canvas.ts`.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::webview::{PageLoadEvent, WebviewBuilder};
@@ -20,9 +22,85 @@ use crate::error::{AppError, Result};
 /// Prefix of every agent canvas webview label (`agent-canvas-<safe id>`).
 pub const CANVAS_LABEL_PREFIX: &str = "agent-canvas-";
 
-/// How long `canvas_open` waits for a new agent's port to accept a TCP
-/// connection before telling the user nothing is listening.
+/// How long `canvas_open` waits for a new agent's loopback port to accept a
+/// TCP connection before telling the user nothing is listening.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Hosts a canvas webview may navigate to, per webview label. Populated from the
+/// URL a canvas is opened with and from each explicit `canvas_navigate` URL (a
+/// pasted pairing link may live on the agent's tailnet hostname, e.g. ohmydsh
+/// phone-pair `https://<host>/app/pair#<code>`). Loopback hosts are always
+/// allowed; agent content cannot navigate to any other external host.
+static CANVAS_ALLOWED_HOSTS: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+
+fn allowed_hosts() -> &'static Mutex<HashMap<String, Vec<String>>> {
+    CANVAS_ALLOWED_HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_host(label: &str, parsed: &Url) {
+    let Some(host) = parsed.host_str() else {
+        return;
+    };
+    if is_loopback_host(host) {
+        return;
+    }
+    let mut guard = allowed_hosts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let hosts = guard.entry(label.to_string()).or_default();
+    if !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+        hosts.push(host.to_string());
+    }
+}
+
+fn forget_hosts(label: &str) {
+    let mut guard = allowed_hosts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(label);
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        // Skip "\x1b[…m" colour sequences.
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_url_token(text: &str) -> &str {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let start = lower
+        .find("https://")
+        .or_else(|| lower.find("http://"))
+        .or_else(|| lower.find("ohmydsh://"));
+    match start {
+        Some(index) if index > 0 => trimmed[index..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(|c| c == ',' || c == '.' || c == ';'),
+        _ => trimmed.split_whitespace().next().unwrap_or(""),
+    }
+}
 
 fn canvas_label(agent_id: &str) -> String {
     let safe: String = agent_id
@@ -38,16 +116,20 @@ fn canvas_label(agent_id: &str) -> String {
     format!("{CANVAS_LABEL_PREFIX}{safe}")
 }
 
-/// Parse and normalise a canvas URL. Only plain HTTP(S) to loopback hosts is
-/// allowed — the same constraint the configured-agent MVP enforces against
-/// `agent.url` and the pasted sign-in link's origin.
+/// Parse and normalise an agent canvas URL.
 ///
-/// Accepts what a person types: a missing scheme defaults to `http://`, and
-/// `localhost` is rewritten to `127.0.0.1` because agent sessions are
-/// origin-scoped (a `localhost` session is a different origin from
-/// `127.0.0.1`, PLAN.md §3).
-pub(crate) fn parse_loopback_url(raw: &str) -> Result<Url> {
-    let trimmed = raw.trim();
+/// Plain HTTP(S) only, never with embedded credentials. Accepts:
+/// - loopback base URLs (`http://127.0.0.1:<port>/`; `localhost` is rewritten
+///   to `127.0.0.1` because agent sessions are origin-scoped, PLAN.md §3);
+/// - tailnet-host URLs (base URLs exported by an agent, or one-time pairing
+///   links like ohmydsh phone-pair `https://<tailnet-host>/app/pair#<code>`).
+///
+/// Accepts what a person types: a missing scheme defaults to `http://`.
+pub(crate) fn parse_agent_url(raw: &str) -> Result<Url> {
+    // Pull the URL out of pasted terminal text (e.g. a DSH "dsh web: http://…"
+    // line) so a full output line can be pasted into the canvas bar.
+    let stripped = strip_ansi(raw);
+    let trimmed = extract_url_token(&stripped);
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(
             "enter an agent URL, e.g. http://127.0.0.1:43181/".into(),
@@ -77,18 +159,14 @@ pub(crate) fn parse_loopback_url(raw: &str) -> Result<Url> {
         .host_str()
         .ok_or_else(|| AppError::InvalidInput("agent URL has no host".into()))?
         .to_string();
-    match host.as_str() {
-        "localhost" => {
-            parsed
-                .set_host(Some("127.0.0.1"))
-                .map_err(|_| AppError::InvalidInput("could not normalise localhost".into()))?;
-        }
-        "127.0.0.1" | "::1" | "[::1]" => {}
-        _ => {
-            return Err(AppError::InvalidInput(format!(
-                "agent URL host '{host}' is not loopback; agents are reached at 127.0.0.1 through a tunnel"
-            )))
-        }
+    if host == "localhost" {
+        parsed
+            .set_host(Some("127.0.0.1"))
+            .map_err(|_| AppError::InvalidInput("could not normalise localhost".into()))?;
+    } else if is_loopback_host(&host) && parsed.port().is_none() {
+        return Err(AppError::InvalidInput(
+            "loopback agent URL must include its local port, e.g. http://127.0.0.1:43181/".into(),
+        ));
     }
     Ok(parsed)
 }
@@ -186,14 +264,20 @@ pub async fn canvas_open(
         return Ok(());
     }
 
-    let parsed = parse_loopback_url(&url)?;
-    ensure_listening(&parsed).await?;
+    // Only probe loopback agents from this machine; a tailnet host may be
+    // routed/resolved by Tailscale and is left to WebView2.
+    let parsed = parse_agent_url(&url)?;
+    if parsed.host_str().is_some_and(is_loopback_host) {
+        ensure_listening(&parsed).await?;
+    }
+    remember_host(&label, &parsed);
 
     let window = app
         .get_window("main")
         .ok_or_else(|| AppError::NotFound("main window".into()))?;
 
     hide_other_canvases(&app, &label);
+    let nav_label = label.clone();
     window
         .add_child(
             WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed.clone()))
@@ -209,15 +293,31 @@ pub async fn canvas_open(
                         "canvas: page load"
                     );
                 })
-                .on_navigation(|target| {
-                    // Stay on loopback so agent content cannot leave the
-                    // configured origin (external links are ignored).
-                    let allowed = matches!(target.scheme(), "http" | "https")
-                        && target
-                            .host_str()
-                            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]"));
+                .on_navigation(move |target| {
+                    // Allow loopback and the agent's own host(s) (its saved
+                    // base and any pairing-link host it was explicitly
+                    // navigated to); agent content cannot navigate to any
+                    // other external host.
+                    let host_allowed = target.host_str().is_some_and(|h| {
+                        if is_loopback_host(h) {
+                            return true;
+                        }
+                        allowed_hosts()
+                            .lock()
+                            .map(|map| {
+                                map.get(&nav_label).is_some_and(|hosts| {
+                                    hosts.iter().any(|a| a.eq_ignore_ascii_case(h))
+                                })
+                            })
+                            .unwrap_or(false)
+                    });
+                    let allowed = matches!(target.scheme(), "http" | "https") && host_allowed;
                     if !allowed {
-                        tracing::warn!(url = %target, "canvas: blocked non-loopback navigation");
+                        tracing::warn!(
+                            label = %nav_label,
+                            url = %target,
+                            "canvas: blocked external navigation"
+                        );
                     }
                     allowed
                 }),
@@ -265,10 +365,14 @@ pub fn canvas_set_bounds(
 /// Explicitly load a URL in an agent's canvas (Reload / pasted pairing link).
 #[tauri::command]
 pub fn canvas_navigate(app: AppHandle, agent_id: String, url: String) -> Result<()> {
-    let parsed = parse_loopback_url(&url)?;
+    let label = canvas_label(&agent_id);
+    let parsed = parse_agent_url(&url)?;
     let webview = app
-        .get_webview(&canvas_label(&agent_id))
+        .get_webview(&label)
         .ok_or_else(|| AppError::NotFound("canvas is not open".into()))?;
+    // A pairing link may live on a tailnet host, not just loopback: allow this
+    // webview to navigate to that host for this explicit load.
+    remember_host(&label, &parsed);
     webview
         .navigate(parsed)
         .map_err(|e| AppError::Internal(format!("navigate canvas: {e}")))?;
@@ -278,7 +382,9 @@ pub fn canvas_navigate(app: AppHandle, agent_id: String, url: String) -> Result<
 /// Destroy one agent's canvas webview (agent deleted / explicit close).
 #[tauri::command]
 pub fn canvas_close(app: AppHandle, agent_id: String) -> Result<()> {
-    if let Some(webview) = app.get_webview(&canvas_label(&agent_id)) {
+    let label = canvas_label(&agent_id);
+    forget_hosts(&label);
+    if let Some(webview) = app.get_webview(&label) {
         webview
             .close()
             .map_err(|e| AppError::Internal(format!("close canvas webview: {e}")))?;
@@ -309,6 +415,7 @@ pub fn canvas_close_all(app: AppHandle) -> Result<()> {
         .filter(|label| label.starts_with(CANVAS_LABEL_PREFIX))
         .collect();
     for label in labels {
+        forget_hosts(&label);
         if let Some(webview) = app.get_webview(&label) {
             if let Err(e) = webview.close() {
                 tracing::warn!(label = %label, error = %e, "canvas: close failed");

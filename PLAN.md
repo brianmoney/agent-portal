@@ -344,6 +344,45 @@ Settings moved to the bottom of that menu.
   tools disappear); cached canvas webviews reopen on the next agent click.
 - **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (252), `pnpm build`
   green; frontend-only change (no Rust change).
+### Widest pairing-link support (2026-12-20)
+
+Feedback: the ohmydsh phone-pair link
+`https://brian-desktop.mastodon-moth.ts.net/app/pair#<code>` was rejected; want as
+many pairing-link formats as possible accepted.
+
+- **`agentUrl.ts` (`splitAgentUrl`)** accepts:
+  - DSH `?token=...`, OpenCode `/auth/connect/<code>`, DSH lan-pair
+    `/pair-accept?pair=<token>`, short `/p/<digits>`, or any `http(s)` link with a
+    query/fragment/pairing path;
+  - **ohmydsh phone-pair** `https://<host>/app/pair#<code>` (fragment; may be a
+    tailnet hostname) — saved base is its origin root, the full link loads once;
+  - **ohmydsh app deep link** `ohmydsh://pair?u=<origin>&c=<code>` (QR payload)
+    — converted to `<origin>/app/pair#<code>`;
+  - **pasted terminal text** (e.g. a DSH `dsh web: http://...` line, with ANSI
+    colours) — the URL is extracted; loopback without a scheme defaults to `http://`,
+    non-loopback to `https://`. A plain loopback base still requires its explicit
+    port and `localhost` is normalised to `127.0.0.1`.
+- **Backend**:
+  - `canvas::parse_agent_url` / `ops::agents::normalize_url`: a saved base may be
+    loopback (`http://127.0.0.1:<port>/`) **or an agent's tailnet host**
+    (`https://<host>/...`); credentials, query, fragment are still rejected when
+    saved. A forward-backed agent must still use `http://127.0.0.1:<forward.localPort>/`.
+  - `canvas::on_navigation` allows loopback plus the hosts a canvas was opened with
+    or explicitly navigated to (`canvas_navigate`), so pairing links on a tailnet
+    host load while agent content still cannot browse to other external hosts. The
+    TCP pre-probe is only for loopback; tailnet hosts are left to WebView2.
+  - `open_agent_url` uses the same URL validation; the canvas bar / "Open in
+    browser" normalise a pasted link (including `ohmydsh://` deep links and DSH
+    terminal lines) before loading.
+- `AgentFormDialog` says **Add & open** / **Save & open** for any pairing link and
+  shows the base URL that will be saved; the pairing link itself is never saved.
+- **Limit**: an `ohmydsh://pair?...` deep link is loaded via its web equivalent
+  (`<origin>/app/pair#<code>`); the WebView must be able to reach the link's host
+  (for phone-pair, that is the tailnet hostname). Other agent pairing formats can
+  be added as they come up.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (258, 12 agentUrl
+  tests), `pnpm build`, `cargo check`, `cargo check --tests`, `cargo build` green.
+  Interactive run with the ohmydsh phone-pair link is next.
 ### Persistent canvases + no false yellow (2026-12-20)
 
 Second feedback: switching agents reloaded the canvas page every time, and

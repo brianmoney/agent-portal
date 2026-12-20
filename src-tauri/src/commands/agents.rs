@@ -54,12 +54,12 @@ pub async fn prepare_agent(
     ops::prepare(state.inner(), &id).await
 }
 
-/// `open_agent_url` — open a loopback http(s) URL in the OS default browser
-/// (the "Open in browser" companion to the native canvas). Same validation as
-/// the canvas: never opens a non-loopback or credential-bearing URL.
+/// `open_agent_url` — open an http(s) agent URL (loopback or tailnet host, or
+/// a pasted pairing link) in the OS default browser. Same validation as the
+/// canvas: never opens a non-http(s) or credential-bearing URL.
 #[tauri::command]
 pub fn open_agent_url(url: String) -> Result<(), AppError> {
-    let parsed = crate::canvas::parse_loopback_url(&url)?;
+    let parsed = crate::canvas::parse_agent_url(&url)?;
     crate::platform::browser::open_url(parsed.as_str())
 }
 

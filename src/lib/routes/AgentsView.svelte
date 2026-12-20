@@ -208,8 +208,8 @@
         <p class="lead">No agents yet</p>
         <p class="hint">
           Add an agent for a local or tunneled web UI (DSH, OpenCode, or any
-          HTTP agent). Paste its base URL or its pairing / sign-in link: only
-          the loopback base is saved, and the link opens it once.
+          HTTP agent). Paste its base URL or any pairing / sign-in link: only
+          the base URL is saved, and the link opens it once.
         </p>
         <Button
           variant="primary"

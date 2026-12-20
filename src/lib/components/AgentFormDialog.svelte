@@ -1,8 +1,8 @@
 <!--
   AgentFormDialog — create or edit an agent launcher entry (PLAN.md §4.1).
-  The URL field accepts either the loopback base URL or a pasted pairing /
-  sign-in link: only the loopback base is saved; a pairing link is used once
-  to open the agent and is never persisted (PLAN.md §3.5).
+  The URL field accepts an agent base URL (loopback or a tailnet host) or any
+  pasted pairing / sign-in link: only the base URL is saved; a pairing link is
+  used once to open the agent and is never persisted (PLAN.md §3.5).
 -->
 <script lang="ts">
   import type {
@@ -180,10 +180,10 @@
       <Input
         id="agent-url"
         bind:value={url}
-        placeholder="http://127.0.0.1:43080/"
+        placeholder="http://127.0.0.1:43080/ or https://<host>/app/pair#…"
         invalid={urlInvalid}
         errorText={urlInvalid
-          ? "Enter an http(s) loopback URL with its local port, e.g. http://127.0.0.1:43080/"
+          ? "Enter an http(s) URL with a port (loopback) or a pairing link, e.g. https://<tailnet-host>/app/pair#…, ?token=…, /auth/connect/…"
           : undefined}
         mono
       />
@@ -196,8 +196,13 @@
         </p>
       {:else}
         <p class="help">
-          The agent’s loopback base URL, or paste its pairing / sign-in link
-          here. Only the base URL is saved — tokens are never stored.
+          The agent’s base URL (loopback, or its tailnet host), or paste any
+          pairing link: DSH <code>?token=…</code>, OpenCode
+          <code>/auth/connect/…</code>, lan-pair
+          <code>/pair-accept?pair=…</code>, ohmydsh phone-pair
+          <code>/app/pair#&lt;code&gt;</code>, or the
+          <code>ohmydsh://pair?…</code> QR link. Only the base URL is saved — tokens
+          are never stored.
         </p>
       {/if}
     </div>

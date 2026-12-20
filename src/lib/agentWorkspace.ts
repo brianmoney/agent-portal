@@ -336,9 +336,10 @@ export async function reloadActiveCanvas(): Promise<void> {
   if (!canvasHost || !id) return;
   canvasError.set("");
   try {
-    const url = get(agentCanvasUrl).trim();
+    const raw = get(agentCanvasUrl).trim();
+    const split = splitAgentUrl(raw);
+    const url = split.pairing ?? raw;
     await canvasHost.navigate(id, url);
-    const split = splitAgentUrl(url);
     if (!split.invalid && split.base !== "") setCanvasUrl(split.base);
     markActiveReady();
   } catch (e) {
@@ -349,9 +350,10 @@ export async function reloadActiveCanvas(): Promise<void> {
 export async function openActiveInBrowser(): Promise<void> {
   canvasError.set("");
   try {
-    const url = get(agentCanvasUrl).trim();
+    const raw = get(agentCanvasUrl).trim();
+    const split = splitAgentUrl(raw);
+    const url = split.pairing ?? raw;
     await openAgentUrl(url);
-    const split = splitAgentUrl(url);
     if (!split.invalid && split.base !== "") setCanvasUrl(split.base);
     markActiveReady();
   } catch (e) {
