@@ -526,9 +526,11 @@ pub async fn activity(state: &std::sync::Arc<AppState>) -> Vec<AgentActivityView
             let (status, http_status, error) =
                 probe_with(&base, &health_path, ACTIVITY_PROBE_TIMEOUT).await;
             let status = match status {
-                // An HTTP response proves the agent is reachable; 401/403 only
-                // means the portal's cookie-less probe is unauthenticated.
-                AgentStatus::Ready | AgentStatus::NeedsSignIn => AgentActivityStatus::Ready,
+                AgentStatus::Ready => AgentActivityStatus::Ready,
+                // 401/403: reachable but the cookie-less probe cannot tell
+                // whether the webview session is signed in; the frontend shows
+                // yellow only for an agent it has never loaded successfully.
+                AgentStatus::NeedsSignIn => AgentActivityStatus::NeedsSignIn,
                 AgentStatus::Unreachable => AgentActivityStatus::Unreachable,
             };
             (

@@ -163,7 +163,7 @@ export interface AgentLaunch {
 
 /** Passive sidebar activity: no tunnel connect, just a short health probe. */
 export type AgentActivityStatus =
-  "ready" | "unreachable" | "tunnelDown" | "connecting";
+  "ready" | "needsSignIn" | "unreachable" | "tunnelDown" | "connecting";
 
 export interface AgentActivityView {
   agentId: string;

@@ -55,6 +55,7 @@
     web: "Web",
   };
   const RAIL_KEY = "agent-portal.agentRailCollapsed";
+  const READY_KEY = "agent-portal.readyAgents";
 
   let form = $state<{
     mode: "add" | "edit";
@@ -65,6 +66,12 @@
   let deleting = $state(false);
   let launchState = $state<Record<string, LaunchState>>({});
   let activity = $state<Record<string, AgentActivityView>>({});
+  /** Non-secret marker: agents whose canvas has loaded successfully before.
+   * Suppresses the "may need sign-in" yellow dot for a cookie-authenticated
+   * DSH/OpenCode session that the cookie-less backend probe sees as 401. */
+  let readyAgents = $state<Record<string, boolean>>({});
+  /** Agents that currently have a live (shown or hidden) canvas webview. */
+  let loadedIds = $state<Record<string, boolean>>({});
 
   let railCollapsed = $state(false);
   let open = $state(false);
@@ -98,14 +105,55 @@
   }
 
   async function syncBounds(): Promise<void> {
-    if (!open || !canvasHost) return;
+    if (!open || !canvasHost || !activeId) return;
+    const id = activeId;
     const b = measure();
     if (!b) return;
     try {
-      await canvasHost.setBounds(b);
+      await canvasHost.setBounds(id, b);
     } catch {
       // Canvas may be mid-close while the window is being torn down.
     }
+  }
+
+  function readReadyAgents(): Record<string, boolean> {
+    try {
+      const raw = localStorage.getItem(READY_KEY);
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return {};
+      }
+      const out: Record<string, boolean> = {};
+      for (const [id, value] of Object.entries(parsed)) {
+        if (value === true) out[id] = true;
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function persistReadyAgents(): void {
+    try {
+      localStorage.setItem(READY_KEY, JSON.stringify(readyAgents));
+    } catch {
+      // Storage is best-effort; the dot still clears for this session.
+    }
+  }
+
+  function markReady(id: string): void {
+    if (readyAgents[id]) return;
+    readyAgents = { ...readyAgents, [id]: true };
+    persistReadyAgents();
+  }
+
+  function clearReady(id: string): void {
+    if (!readyAgents[id]) return;
+    const next = { ...readyAgents };
+    delete next[id];
+    readyAgents = next;
+    persistReadyAgents();
   }
 
   function message(e: unknown): string {
@@ -132,6 +180,7 @@
   // portal needs your sign-in, red = unreachable/error, gray/pulsing = tunnel
   // down / connecting / not sampled yet.
   function dotFor(
+    agentId: string,
     st: LaunchState | undefined,
     act: AgentActivityView | undefined,
     busy: boolean,
@@ -151,6 +200,13 @@
     switch (act?.status) {
       case "ready":
         return { tone: "green", label: "Reachable", pulse: false };
+      case "needsSignIn":
+        // The cookie-less probe gets 401 from DSH/OpenCode even when the
+        // webview session is signed in: yellow only until this agent has
+        // loaded successfully once (the marker persists, no secret).
+        return readyAgents[agentId]
+          ? { tone: "green", label: "Reachable", pulse: false }
+          : { tone: "yellow", label: "May need sign-in", pulse: false };
       case "unreachable":
         return {
           tone: "red",
@@ -212,32 +268,48 @@
       },
     };
     linkBarOpen = false;
+    markReady(activeId);
   }
 
+  /**
+   * Show or create the agent's canvas. An already-loaded agent webview is
+   * only shown + repositioned (no page reload); a pairing link is navigated
+   * only when the webview already existed, otherwise it is the initial load.
+   */
   async function openCanvasFor(
     id: string,
     openUrl: string,
     baseUrl: string,
-  ): Promise<void> {
+    pairingUrl: string | null,
+  ): Promise<boolean> {
     if (!canvasHost) {
       canvasError = "The canvas is only available in the desktop app.";
-      return;
+      return false;
     }
     const b = measure();
     if (!b) {
       canvasError = "The canvas pane has no size yet.";
-      return;
+      return false;
     }
     canvasError = "";
+    const alreadyLoaded = loadedIds[id] === true;
     try {
-      await canvasHost.open(openUrl, b);
+      await canvasHost.open(id, openUrl, b);
+      if (alreadyLoaded && pairingUrl) {
+        // Re-pairing an already-loaded tab: the one explicit navigation.
+        await canvasHost.navigate(id, pairingUrl);
+      }
+      loadedIds = { ...loadedIds, [id]: true };
       activeId = id;
       // Show the saved base URL in the bar; a one-time pairing link is
       // already loaded and must not be kept for a later Reload.
       canvasUrl = baseUrl;
       open = true;
+      markReady(id);
+      return true;
     } catch (e) {
       canvasError = message(e);
+      return false;
     }
   }
 
@@ -262,14 +334,14 @@
         };
         return;
       }
-      // A pasted pairing link is being loaded now, so the agent is signed in
-      // (or redirecting to its signed-in page): don't show the yellow hint.
-      const needsSignIn =
-        res.agentStatus === "needsSignIn" && pairingUrl === null;
+      // A 401 from the cookie-less health probe does not mean this canvas
+      // needs a pairing link: the webview may already hold a signed-in
+      // session. Never auto-show the yellow hint/warning for it — the key
+      // button toggles the pairing bar when needed.
       launchState = {
         ...launchState,
         [agent.id]: {
-          phase: needsSignIn ? "needsSignIn" : "ready",
+          phase: "ready",
           url: res.url,
           tunnelStatus: res.tunnelStatus,
           httpStatus: res.httpStatus,
@@ -278,9 +350,10 @@
       const openUrl = pairingUrl ?? res.url;
       if (target === "browser") {
         await openAgentUrl(openUrl);
+        markReady(agent.id);
       } else {
-        linkBarOpen = needsSignIn;
-        await openCanvasFor(agent.id, openUrl, res.url);
+        linkBarOpen = false;
+        await openCanvasFor(agent.id, openUrl, res.url, pairingUrl);
       }
     } catch (e) {
       launchState = {
@@ -309,15 +382,16 @@
   }
 
   async function reloadCanvas(): Promise<void> {
-    if (!canvasHost || !open) return;
+    if (!canvasHost || !open || !activeId) return;
+    const id = activeId;
     canvasError = "";
     try {
-      await canvasHost.navigate(canvasUrl.trim());
+      await canvasHost.navigate(id, canvasUrl.trim());
       // A pasted pairing link was loaded and disappeared into the agent's
       // session: replace it with the saved base URL for later reloads.
       const split = splitAgentUrl(canvasUrl);
       if (!split.invalid && split.base !== "") canvasUrl = split.base;
-      // The page is working now; an earlier sign-in hint must not linger.
+      // The page is working now; clear the hint and the yellow dot.
       markActiveReady();
     } catch (e) {
       canvasError = message(e);
@@ -340,11 +414,20 @@
     if (!canvasHost) return;
     canvasError = "";
     linkBarOpen = false;
+    const id = activeId;
     try {
-      await canvasHost.close();
+      // Destroy the active agent's webview; keep the other loaded canvases
+      // hidden-but-alive so switching back to them is instant.
+      if (id) await canvasHost.close(id);
+      await canvasHost.hideAll();
     } catch (e) {
       canvasError = message(e);
     } finally {
+      if (id) {
+        const next = { ...loadedIds };
+        delete next[id];
+        loadedIds = next;
+      }
       open = false;
       activeId = null;
     }
@@ -355,15 +438,26 @@
     if (!target || deleting) return;
     deleting = true;
     try {
-      if (activeId === target.id) {
-        if (canvasHost && open) {
-          await canvasHost.close().catch(() => {});
+      if (canvasHost) {
+        if (loadedIds[target.id]) {
+          await canvasHost.close(target.id).catch(() => {});
         }
+        if (activeId === target.id) {
+          await canvasHost.hideAll().catch(() => {});
+        }
+      }
+      if (activeId === target.id) {
         open = false;
         activeId = null;
         linkBarOpen = false;
       }
+      if (loadedIds[target.id]) {
+        const next = { ...loadedIds };
+        delete next[target.id];
+        loadedIds = next;
+      }
       await deleteAgent(target.id);
+      clearReady(target.id);
       const next = { ...launchState };
       delete next[target.id];
       launchState = next;
@@ -381,6 +475,7 @@
 
   onMount(() => {
     mounted = true;
+    readyAgents = readReadyAgents();
     try {
       railCollapsed = localStorage.getItem(RAIL_KEY) === "1";
     } catch {
@@ -398,7 +493,7 @@
     if (activityTimer !== null) clearInterval(activityTimer);
     observer?.disconnect();
     window.removeEventListener("resize", onWindowResize);
-    if (open && canvasHost) void canvasHost.close().catch(() => {});
+    if (canvasHost) void canvasHost.closeAll().catch(() => {});
   });
 </script>
 
@@ -434,7 +529,12 @@
     <ul class="agent-list">
       {#each $agents as agent (agent.id)}
         {@const busy = launchingId === agent.id}
-        {@const info = dotFor(launchState[agent.id], activity[agent.id], busy)}
+        {@const info = dotFor(
+          agent.id,
+          launchState[agent.id],
+          activity[agent.id],
+          busy,
+        )}
         {@const current = open && activeId === agent.id}
         <li>
           <button

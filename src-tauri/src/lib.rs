@@ -172,6 +172,8 @@ pub fn run() {
             crate::canvas::canvas_set_bounds,
             crate::canvas::canvas_navigate,
             crate::canvas::canvas_close,
+            crate::canvas::canvas_hide_all,
+            crate::canvas::canvas_close_all,
             // Agents launcher (fork extension, M1)
             crate::commands::agents::list_agents,
             crate::commands::agents::create_agent,

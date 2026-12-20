@@ -1,13 +1,14 @@
-//! Desktop canvas host (SPIKE): a native child webview overlaid on the main
-//! window for a single agent. Agent web UIs are separate origins with their own
-//! cookie-bound auth, so they must never be iframed into the portal page; a
-//! child webview loads the agent URL directly with the app's persistent WebView
-//! profile.
+//! Desktop canvas host (PLAN.md §4): one native child webview per opened
+//! agent, overlaid on the main window's Agents stage. Agent web UIs are separate
+//! origins with their own cookie-bound auth, so they must never be iframed into
+//! the portal page; each child webview loads the agent URL directly with the
+//! app's persistent WebView profile.
 //!
-//! This is deliberately a thin spike: one canvas, loopback-only URLs, hardcoded
-//! label. The MVP replaces it with the agent-aware canvas host (per-agent
-//! webviews, agent config validation, lifecycle tied to the Agents view /
-//! Android WebView later). The frontend drives it through `src/lib/canvas.ts`.
+//! Switching agents shows the already-loaded webview for that agent instead of
+//! replacing/reloading the page (one webview per agent, hidden while another
+//! is shown). `canvas_open` only creates a webview the first time; an existing
+//! one is shown and repositioned. Reload is an explicit `canvas_navigate`.
+//! The frontend drives this through `src/lib/canvas.ts`.
 
 use std::time::Duration;
 
@@ -16,16 +17,30 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
 use crate::error::{AppError, Result};
 
-/// Label of the (single, spike) child webview.
-pub const CANVAS_LABEL: &str = "agent-canvas";
+/// Prefix of every agent canvas webview label (`agent-canvas-<safe id>`).
+pub const CANVAS_LABEL_PREFIX: &str = "agent-canvas-";
 
-/// How long `canvas_open` waits for the agent's port to accept a TCP
+/// How long `canvas_open` waits for a new agent's port to accept a TCP
 /// connection before telling the user nothing is listening.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 
-/// Parse and normalise a canvas URL. The spike only allows plain HTTP(S) to
-/// loopback hosts — the same constraint the configured-agent MVP will enforce
-/// against `agent.url` (and later the pasted sign-in link's origin).
+fn canvas_label(agent_id: &str) -> String {
+    let safe: String = agent_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{CANVAS_LABEL_PREFIX}{safe}")
+}
+
+/// Parse and normalise a canvas URL. Only plain HTTP(S) to loopback hosts is
+/// allowed — the same constraint the configured-agent MVP enforces against
+/// `agent.url` and the pasted sign-in link's origin.
 ///
 /// Accepts what a person types: a missing scheme defaults to `http://`, and
 /// `localhost` is rewritten to `127.0.0.1` because agent sessions are
@@ -78,9 +93,25 @@ pub(crate) fn parse_loopback_url(raw: &str) -> Result<Url> {
     Ok(parsed)
 }
 
-/// Fail fast with a clear message when nothing listens on the agent's port, so
-/// "Open in canvas" never looks like it did nothing (a dead WebView2 page) and
-/// reports the tunnel/agent problem instead.
+fn check_size(width: f64, height: f64) -> Result<()> {
+    if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
+        return Err(AppError::InvalidInput(
+            "canvas bounds must be positive".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_position(x: f64, y: f64) -> Result<()> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err(AppError::InvalidInput(
+            "canvas position must be finite".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Fail fast with a clear message when nothing listens on a new agent's port.
 async fn ensure_listening(parsed: &Url) -> Result<()> {
     let host = parsed.host_str().unwrap_or("127.0.0.1");
     let port = parsed.port_or_known_default().unwrap_or(80);
@@ -105,50 +136,67 @@ async fn ensure_listening(parsed: &Url) -> Result<()> {
     )))
 }
 
-fn check_size(width: f64, height: f64) -> Result<()> {
-    if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
-        return Err(AppError::InvalidInput(
-            "canvas bounds must be positive".into(),
-        ));
+/// Hide every other agent canvas webview while `keep` is the one shown. Kept
+/// webviews stay loaded (no reload) so switching back is instant.
+fn hide_other_canvases(app: &AppHandle, keep: &str) {
+    for (label, webview) in app.webviews() {
+        if label.starts_with(CANVAS_LABEL_PREFIX) && label != keep {
+            if let Err(e) = webview.hide() {
+                tracing::warn!(label = %label, error = %e, "canvas: hide failed");
+            }
+        }
     }
-    Ok(())
 }
 
-/// Open (or replace) the spike canvas at a position/size relative to the main
-/// window's client area (logical pixels, same space as the Svelte viewport).
+/// Open an agent's canvas.
 ///
-/// Async on purpose: `Window::add_child` builds the webview on the main thread
-/// and waits for it, and this command also awaits the loopback TCP probe.
+/// - First time: validate the URL/port, create the child webview for this
+///   agent, load `url` (base URL or a pairing link), show it and hide the
+///   other agents' canvases.
+/// - Existing tab: show it and update its bounds — **never navigate/reload**
+///   on a switch, so the agent keeps its page state.
+///
+/// Async because `Window::add_child` and the TCP probe wait.
 #[tauri::command]
 pub async fn canvas_open(
     app: AppHandle,
+    agent_id: String,
     url: String,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
 ) -> Result<()> {
-    let parsed = parse_loopback_url(&url)?;
     check_size(width, height)?;
-    if !x.is_finite() || !y.is_finite() {
-        return Err(AppError::InvalidInput("canvas position must be finite".into()));
-    }
-    ensure_listening(&parsed).await?;
+    check_position(x, y)?;
+    let label = canvas_label(&agent_id);
 
-    // Replace any existing child webview (one canvas in the spike).
-    if let Some(existing) = app.get_webview(CANVAS_LABEL) {
+    if let Some(existing) = app.get_webview(&label) {
         existing
-            .close()
-            .map_err(|e| AppError::Internal(format!("close previous canvas: {e}")))?;
+            .show()
+            .map_err(|e| AppError::Internal(format!("show canvas: {e}")))?;
+        existing
+            .set_position(LogicalPosition::new(x, y))
+            .map_err(|e| AppError::Internal(format!("move canvas webview: {e}")))?;
+        existing
+            .set_size(LogicalSize::new(width, height))
+            .map_err(|e| AppError::Internal(format!("resize canvas webview: {e}")))?;
+        hide_other_canvases(&app, &label);
+        tracing::info!(label = %label, "canvas: shown (kept loaded)");
+        return Ok(());
     }
+
+    let parsed = parse_loopback_url(&url)?;
+    ensure_listening(&parsed).await?;
 
     let window = app
         .get_window("main")
         .ok_or_else(|| AppError::NotFound("main window".into()))?;
 
-    let webview = window
+    hide_other_canvases(&app, &label);
+    window
         .add_child(
-            WebviewBuilder::new(CANVAS_LABEL, WebviewUrl::External(parsed.clone()))
+            WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed.clone()))
                 .on_page_load(|webview, payload| {
                     let phase = match payload.event() {
                         PageLoadEvent::Started => "started",
@@ -163,7 +211,7 @@ pub async fn canvas_open(
                 })
                 .on_navigation(|target| {
                     // Stay on loopback so agent content cannot leave the
-                    // configured origin (external links are ignored in the spike).
+                    // configured origin (external links are ignored).
                     let allowed = matches!(target.scheme(), "http" | "https")
                         && target
                             .host_str()
@@ -179,7 +227,7 @@ pub async fn canvas_open(
         .map_err(|e| AppError::Internal(format!("create canvas webview: {e}")))?;
 
     tracing::info!(
-        label = webview.label(),
+        label = %label,
         url = %parsed,
         x,
         y,
@@ -190,20 +238,19 @@ pub async fn canvas_open(
     Ok(())
 }
 
-/// Move/resize the canvas webview (called on layout changes).
+/// Move/resize an agent's canvas webview (called on layout changes; no reload).
 #[tauri::command]
 pub fn canvas_set_bounds(
     app: AppHandle,
+    agent_id: String,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
 ) -> Result<()> {
     check_size(width, height)?;
-    if !x.is_finite() || !y.is_finite() {
-        return Err(AppError::InvalidInput("canvas position must be finite".into()));
-    }
-    let Some(webview) = app.get_webview(CANVAS_LABEL) else {
+    check_position(x, y)?;
+    let Some(webview) = app.get_webview(&canvas_label(&agent_id)) else {
         return Ok(());
     };
     webview
@@ -215,12 +262,12 @@ pub fn canvas_set_bounds(
     Ok(())
 }
 
-/// Navigate the canvas (also used for reload / loading a pasted sign-in URL).
+/// Explicitly load a URL in an agent's canvas (Reload / pasted pairing link).
 #[tauri::command]
-pub fn canvas_navigate(app: AppHandle, url: String) -> Result<()> {
+pub fn canvas_navigate(app: AppHandle, agent_id: String, url: String) -> Result<()> {
     let parsed = parse_loopback_url(&url)?;
     let webview = app
-        .get_webview(CANVAS_LABEL)
+        .get_webview(&canvas_label(&agent_id))
         .ok_or_else(|| AppError::NotFound("canvas is not open".into()))?;
     webview
         .navigate(parsed)
@@ -228,13 +275,45 @@ pub fn canvas_navigate(app: AppHandle, url: String) -> Result<()> {
     Ok(())
 }
 
-/// Destroy the canvas webview.
+/// Destroy one agent's canvas webview (agent deleted / explicit close).
 #[tauri::command]
-pub fn canvas_close(app: AppHandle) -> Result<()> {
-    if let Some(webview) = app.get_webview(CANVAS_LABEL) {
+pub fn canvas_close(app: AppHandle, agent_id: String) -> Result<()> {
+    if let Some(webview) = app.get_webview(&canvas_label(&agent_id)) {
         webview
             .close()
             .map_err(|e| AppError::Internal(format!("close canvas webview: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Hide every agent canvas webview (back to the cards / portal pane). The
+/// webviews stay loaded so switching back is instant; nothing is reloaded.
+#[tauri::command]
+pub fn canvas_hide_all(app: AppHandle) -> Result<()> {
+    for (label, webview) in app.webviews() {
+        if label.starts_with(CANVAS_LABEL_PREFIX) {
+            if let Err(e) = webview.hide() {
+                tracing::warn!(label = %label, error = %e, "canvas: hide failed");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Destroy every agent canvas webview (view teardown / app exit).
+#[tauri::command]
+pub fn canvas_close_all(app: AppHandle) -> Result<()> {
+    let labels: Vec<String> = app
+        .webviews()
+        .into_keys()
+        .filter(|label| label.starts_with(CANVAS_LABEL_PREFIX))
+        .collect();
+    for label in labels {
+        if let Some(webview) = app.get_webview(&label) {
+            if let Err(e) = webview.close() {
+                tracing::warn!(label = %label, error = %e, "canvas: close failed");
+            }
+        }
     }
     Ok(())
 }

@@ -313,6 +313,38 @@ switching agents took several clicks, and there was no glanceable agent state.
     backend has no agent credentials (tokens are never stored, PLAN §3.5). A true
     "question" indicator would need an agent-specific authenticated status API
     (or a sanitized read from the canvas page) as a follow-up.
+### Persistent canvases + no false yellow (2026-12-20)
+
+Second feedback: switching agents reloaded the canvas page every time, and
+the dot + yellow warning randomly appeared until Reload was pressed.
+
+- **One native webview per agent** (`canvas/mod.rs`): labels are
+  `agent-canvas-<safe agent id>`. `canvas_open(agentId, url, …)` creates the
+  agent's webview on first use; for an existing webview it only shows and
+  repositions it — **no navigation/reload on a switch**. `canvas_set_bounds`,
+  `canvas_navigate`, `canvas_close` now take `agentId`; new `canvas_hide_all`
+  (hide without destroying, kept loaded) and `canvas_close_all`.
+  `CanvasHost` in `canvas.ts`/`ipc.ts` updated accordingly. Switching to an
+  already-loaded agent is instant; closing the active canvas destroys only its
+  webview and hides the others (still loaded); view teardown closes all.
+  (A tab strip/status strip is still not built.)
+- **No more random yellow dot + warning.** The cookie-less health probe gets
+  401 from DSH/OpenCode even when the webview session is signed in, so
+  `runAgent` no longer treats `needsSignIn` as a warning/link bar: the canvas
+  opens normally, `linkBarOpen` is never auto-set (the rail's key button
+  toggles the pairing bar manually), and a successful open/reload marks the
+  agent ready. A non-secret `localStorage` marker
+  `agent-portal.readyAgents` (ids → `true` only, no tokens) suppresses the
+  `needsSignIn` activity dot for agents that have loaded before, so a persisted
+  cookie session does not flicker yellow. Yellow is shown only for an agent
+  that has never loaded and whose probe is 401/403. Backend
+  `AgentActivityStatus` again has `needsSignIn` for 401/403.
+  Limit as before: dots are reachability/sign-in/tunnel status, not DSH's
+  model-level question state.
+- **Dev-only note:** Vite HMR while editing `src/` reloads the portal page and
+  remounts the view (closing/recreating child webviews); that is development
+  tooling, not app behavior. After the last edit a reload/restart is expected.
+
 - **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (252), `pnpm build`
   green; `cargo check` green for the new activity command.
 

@@ -232,22 +232,36 @@ export const uninstallCliShim = (): Promise<CliShimStatus> =>
 
 // --- Canvas host (desktop-only spike; not available in web mode) ---
 
-/** Open the single spike canvas webview on a loopback agent URL. */
-export const canvasOpen = (url: string, bounds: CanvasBounds): Promise<void> =>
-  invoke("canvas_open", { url, ...bounds });
+/** Open (or show) an agent's canvas; an already-loaded canvas is not reloaded. */
+export const canvasOpen = (
+  agentId: string,
+  url: string,
+  bounds: CanvasBounds,
+): Promise<void> => invoke("canvas_open", { agentId, url, ...bounds });
 
-export const canvasSetBounds = (bounds: CanvasBounds): Promise<void> =>
+export const canvasSetBounds = (
+  agentId: string,
+  bounds: CanvasBounds,
+): Promise<void> =>
   invoke("canvas_set_bounds", {
+    agentId,
     x: bounds.x,
     y: bounds.y,
     width: bounds.width,
     height: bounds.height,
   });
 
-export const canvasNavigate = (url: string): Promise<void> =>
-  invoke("canvas_navigate", { url });
+export const canvasNavigate = (agentId: string, url: string): Promise<void> =>
+  invoke("canvas_navigate", { agentId, url });
 
-export const canvasClose = (): Promise<void> => invoke("canvas_close");
+export const canvasClose = (agentId: string): Promise<void> =>
+  invoke("canvas_close", { agentId });
+
+/** Hide all agent canvases without destroying them (kept loaded). */
+export const canvasHideAll = (): Promise<void> => invoke("canvas_hide_all");
+
+/** Destroy every agent canvas webview. */
+export const canvasCloseAll = (): Promise<void> => invoke("canvas_close_all");
 
 // --- Agents launcher (fork extension; PLAN.md §4) ---
 

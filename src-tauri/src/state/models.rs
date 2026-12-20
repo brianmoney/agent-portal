@@ -325,6 +325,7 @@ pub struct AgentLaunch {
 #[serde(rename_all = "camelCase")]
 pub enum AgentActivityStatus {
     Ready,
+    NeedsSignIn,
     Unreachable,
     TunnelDown,
     Connecting,
