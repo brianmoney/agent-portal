@@ -13,6 +13,9 @@
 
 import { invoke } from "./transport";
 import type {
+  AgentConfig,
+  AgentInput,
+  AgentLaunch,
   AppSettings,
   AppSnapshot,
   CanvasBounds,
@@ -244,3 +247,26 @@ export const canvasNavigate = (url: string): Promise<void> =>
   invoke("canvas_navigate", { url });
 
 export const canvasClose = (): Promise<void> => invoke("canvas_close");
+
+// --- Agents launcher (fork extension; PLAN.md §4) ---
+
+export const listAgents = (): Promise<AgentConfig[]> => invoke("list_agents");
+
+export const createAgent = (input: AgentInput): Promise<AgentConfig> =>
+  invoke("create_agent", { input });
+
+export const updateAgent = (
+  id: string,
+  input: AgentInput,
+): Promise<AgentConfig> => invoke("update_agent", { id, input });
+
+export const deleteAgent = (id: string): Promise<void> =>
+  invoke("delete_agent", { id });
+
+/** Connect the agent's tunnel (if any), wait, then probe its health path. */
+export const prepareAgent = (id: string): Promise<AgentLaunch> =>
+  invoke("prepare_agent", { id });
+
+/** Open a loopback agent URL in the OS default browser. */
+export const openAgentUrl = (url: string): Promise<void> =>
+  invoke("open_agent_url", { url });

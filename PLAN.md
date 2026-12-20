@@ -139,8 +139,8 @@ Out:
 
 | # | Work | Done when |
 |---|------|-----------|
-| 0 | Spike: build/run fork on Windows; hardcoded agent URL in Tauri child webview; verify DSH token sign-in + OpenCode pair sign-in; cookie persistence across app restart; decide child webview vs WebviewWindow | Canvas approach proven on this machine |
-| 1 | Launcher + tunnel orchestration (`ops/agents.rs`, commands, types, Agents view, create-from-forward); "Open" in system browser first | One click brings a tunnel up and opens a configured agent in the browser; usable MVP |
+| 0 | Spike: build/run fork on Windows; hardcoded agent URL in Tauri child webview; verify DSH token sign-in + OpenCode pair sign-in; cookie persistence across app restart; decide child webview vs WebviewWindow | **Done 2026-12-20** — child webview; dummy-agent cookie sign-in and persistence verified interactively by the owner |
+| 1 | Launcher + tunnel orchestration (`ops/agents.rs`, commands, types, Agents view, create-from-forward); "Open" in system browser first | **Built 2026-12-20** (compiles, frontend checks green; interactive run pending) — one click brings a tunnel up and opens a configured agent in the browser; usable MVP |
 | 2 | Canvas: tabbed native webviews, status strip, sign-in sheet, open-in-browser, error states | Two agents open in tabs, switch in one click, sessions survive switching and restart |
 | 3 | Harden: validation + Rust/TS tests, docs, palette entries, attribution/licence | `pnpm check`, `pnpm test`, `cargo test`, `cargo clippy -D warnings` green |
 
@@ -189,6 +189,61 @@ is never shown on the user's desktop and WebView2 does not instantiate for it. L
 via a scheduled task / `explorer.exe` did not change that. The child-webview canvas,
 DSH/OpenCode sign-in and cookie persistence across restart therefore still need one
 manual interactive run.
+
+### M1 launcher built (2026-12-20)
+
+- **Backend**:
+  - `state/models.rs`: `AgentKind` (`dsh`/`opencode`/`web`), `AgentConfig`,
+    `AgentInput`, `AgentStatus` (`ready`/`needsSignIn`/`unreachable`), `AgentLaunch`;
+    `AppSnapshot.agents`.
+  - `storage/config_file.rs`: `ConfigDocument.agents` with `#[serde(default)]`,
+    `save_agents` (read-merge-write); v1 migration writes an empty list.
+  - `state/mod.rs`: `agents` mirror in `AppState`, `agents_lock`, `agents_snapshot`/
+    `get_agent`/`upsert_agent`/`remove_agent`, `agents://changed` event,
+    `persist_agents`.
+  - `ops/agents.rs` (Tauri-free): URL validation/normalisation (scheme defaults to
+    `http://`, `localhost` → `127.0.0.1`, host must be `127.0.0.1`, explicit port,
+    no credentials/query/fragment), unique case-insensitive name, health-path
+    validation, forward port/bind check; CRUD; `prepare` = connect/retry the forward
+    if any, wait up to 15 s for `connected`/`error`, then `GET <origin><healthPath>`
+    (5 s timeout) and map 2xx/3xx → ready, 401/403 → needsSignIn, else unreachable.
+    Unit tests live in the module (not run: `cargo test` still exits `0xc0000139` on
+    this machine).
+  - `commands/agents.rs`: `list_agents`, `create_agent`, `update_agent`,
+    `delete_agent`, `prepare_agent`, `open_agent_url`; registered in `lib.rs`.
+  - `platform/browser.rs`: "Open" in the OS default browser (`explorer.exe` on
+    Windows, `open` on macOS, `xdg-open` on Linux), only after the canvas's
+    loopback URL validation.
+  - Dependencies added: `reqwest` (`rustls`) for the health probe and `url`.
+- **Frontend**:
+  - `types.ts`/`ipc.ts`/`events.ts`/`stores/agents.ts`/`hydrate.ts` +
+    `hydrate.test.ts`: agent types, command wrappers, `agents://changed`, store and
+    snapshot reconciliation.
+  - `AgentsView.svelte`: launcher cards (name, kind, tunnel/direct, URL), per-agent
+    launch states (preparing / ready / needs-sign-in / unreachable with the stage
+    error), "Open in canvas" and "Open" (system browser), edit/delete confirm,
+    empty state; canvas bar with runtime URL field for a pasted token / pairing
+    link, Reload, Open in browser, Close. With the canvas open the agent's card
+    list is replaced by the pane; closing returns to the cards.
+  - `AgentFormDialog.svelte`: add/edit (name, kind, forward picker with URL
+    prefill, base URL, health path), validation errors inline.
+  - Connections row menu: "Create agent…" prefills a draft from the forward
+    (`agentDraft`) and switches to Agents.
+- **Security / compatibility**:
+  - A token / sign-in link is rejected from the saved URL (query/fragment not
+    allowed); only the loopback base URL is stored, logged or emitted. Sign-in
+    links are pasted into the canvas bar at runtime.
+  - Web transport (`ops/dispatch.rs`) deliberately has no agents commands
+    (desktop-only); the future Android app reuses `ops::agents`.
+  - Backup export/import still covers only forwards/groups/variables: `agents` do
+    not round-trip through backup yet (follow-up, alongside M2/M3).
+  - The optional `--no-default-features --features server` build still compiles
+    `ops/agents.rs`; `commands`/`platform::browser`/canvas remain `gui`-only.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (246), `pnpm build`,
+  `cargo check`, `cargo check --tests` and
+  `cargo check --no-default-features --features server` green. `cargo test` is still
+  blocked by status `0xc0000139` (above); `cargo clippy` is not installed for the
+  stable MSVC toolchain here. No interactive M1 run yet.
 
 **Step 0 verified interactively (2026-12-20, by the owner).** Running
 `scripts/dev-spike.ps1` from an interactive terminal opened the app window; the
@@ -272,3 +327,9 @@ Findings that changed the plan:
   collided with the already-running installed app and its window never appeared. The
   fork now has its own config dir (`%APPDATA%\com.brianmoney.agentportal`), so existing
   tunnel-pilot forwards are not picked up automatically — re-add them or import a backup.
+- 2026-12-20: `AgentLaunch.tunnelStatus` is optional (`None` for a direct-URL agent)
+  and carries an optional `error` string, so tunnel and probe failures stay visible
+  per stage without losing the tunnel status; the UI shows them on the card.
+- 2026-12-20: agent URLs are stored only as loopback base URLs; query/fragment
+  rejected at save, so tokens/sign-in links can never be persisted. A pasted sign-in
+  URL is loaded only in the canvas bar at runtime.

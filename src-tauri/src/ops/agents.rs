@@ -1,0 +1,504 @@
+//! Agent launcher service functions — the one implementation behind the
+//! `agents` Tauri commands (PLAN.md §4, M1).
+//!
+//! Tauri-free on purpose: the same functions can back the future Android app
+//! (which reuses the Rust core). All agent state lives in `AppState` and the
+//! persisted config document; this module only validates, probes and drives the
+//! existing tunnel engine for forward-backed agents.
+//!
+//! Security: an agent's stored URL is its loopback base URL only. A token or
+//! sign-in link is never accepted into the config (PLAN.md §3.5) — those are
+//! pasted in the canvas at runtime. Nothing here logs a URL with a query.
+
+use std::time::Duration;
+
+use url::Url;
+use uuid::Uuid;
+
+use crate::error::AppError;
+use crate::ssh::engine;
+use crate::state::models::{
+    AgentConfig, AgentInput, AgentLaunch, AgentStatus, ForwardConfig, ForwardStatus,
+};
+use crate::state::AppState;
+
+/// How long a launch waits for its tunnel to reach `connected` / `error`.
+const TUNNEL_WAIT: Duration = Duration::from_secs(15);
+
+/// Health probe timeout (connect + answer). Loopback agents answer instantly.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Normalise and validate a stored agent URL (PLAN.md §4.1):
+/// - a missing scheme defaults to `http://`;
+/// - the host MUST be `127.0.0.1` (`localhost` is normalised so the agent
+///   session stays on one origin — cookies are origin-scoped);
+/// - an explicit port is required (each agent has a stable local port);
+/// - no embedded credentials, no query, no fragment: a token or sign-in link is
+///   a secret and is never persisted (PLAN.md §3.5).
+fn normalize_url(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "enter the agent's base URL, e.g. http://127.0.0.1:43080/".into(),
+        ));
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let mut parsed = Url::parse(&with_scheme)
+        .map_err(|e| AppError::InvalidInput(format!("invalid agent URL '{raw}': {e}")))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(AppError::InvalidInput(format!(
+                "unsupported URL scheme '{other}': agent URLs must be http(s)"
+            )))
+        }
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::InvalidInput(
+            "agent URL must not embed credentials".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::InvalidInput("agent URL has no host".into()))?
+        .to_string();
+    match host.as_str() {
+        "localhost" => {
+            parsed
+                .set_host(Some("127.0.0.1"))
+                .map_err(|_| AppError::InvalidInput("could not normalise localhost".into()))?;
+        }
+        "127.0.0.1" => {}
+        _ => {
+            return Err(AppError::InvalidInput(format!(
+                "agent URL host '{host}' is not 127.0.0.1; a remote agent is reached through a tunnel forward at 127.0.0.1"
+            )))
+        }
+    }
+    if parsed.port().is_none() {
+        return Err(AppError::InvalidInput(
+            "agent URL must include its local port, e.g. http://127.0.0.1:43080/".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(AppError::InvalidInput(
+            "agent URL must be the base URL without a token or query: a launch / pairing URL is pasted in the canvas, never saved to the config".into(),
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
+/// `healthPath` is an absolute path on the agent's origin (`/` by default).
+fn normalize_health_path(raw: &str) -> Result<String, AppError> {
+    let path = raw.trim();
+    let path = if path.is_empty() { "/" } else { path };
+    if !path.starts_with('/') {
+        return Err(AppError::InvalidInput(
+            "health path must start with '/', e.g. /".into(),
+        ));
+    }
+    if path.len() > 200 || path.chars().any(|c| c.is_whitespace() || c == '?' || c == '#') {
+        return Err(AppError::InvalidInput(
+            "health path must be a path only (no spaces, query or fragment)".into(),
+        ));
+    }
+    Ok(path.to_string())
+}
+
+fn normalize_name(raw: &str) -> Result<String, AppError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(AppError::InvalidInput("agent name is required".into()));
+    }
+    if name.chars().count() > 80 {
+        return Err(AppError::InvalidInput(
+            "agent name must be at most 80 characters".into(),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn name_in_use(agents: &[AgentConfig], name: &str, except_id: Option<&str>) -> bool {
+    agents
+        .iter()
+        .any(|a| Some(a.id.as_str()) != except_id && a.name.eq_ignore_ascii_case(name))
+}
+
+/// A forward-backed agent must point at that forward's loopback listener, or
+/// the canvas would load an unrelated port.
+fn check_forward_listener(
+    state: &AppState,
+    parsed: &Url,
+    forward_id: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(id) = forward_id else {
+        return Ok(());
+    };
+    let forward = state
+        .get_config(id)
+        .ok_or_else(|| AppError::NotFound(format!("forward {id}")))?;
+    let port = parsed.port().unwrap_or(0);
+    if port != forward.local_port {
+        return Err(AppError::InvalidInput(format!(
+            "the agent URL port {port} does not match forward '{}' local port {} (use http://127.0.0.1:{}/)",
+            forward.name, forward.local_port, forward.local_port
+        )));
+    }
+    let bind = forward.local_bind_address.as_str();
+    if !matches!(bind, "127.0.0.1" | "0.0.0.0" | "::" | "[::]") {
+        return Err(AppError::InvalidInput(format!(
+            "forward '{}' listens on {bind}, so it is not reachable at 127.0.0.1; bind it to 127.0.0.1 or 0.0.0.0",
+            forward.name
+        )));
+    }
+    Ok(())
+}
+
+fn validate_input(
+    state: &AppState,
+    input: AgentInput,
+    except_id: Option<&str>,
+) -> Result<AgentInput, AppError> {
+    let name = normalize_name(&input.name)?;
+    if name_in_use(&state.agents_snapshot(), &name, except_id) {
+        return Err(AppError::InvalidInput(format!(
+            "an agent named '{name}' already exists"
+        )));
+    }
+    let url = normalize_url(&input.url)?;
+    let parsed = Url::parse(&url)
+        .map_err(|e| AppError::InvalidInput(format!("invalid agent URL: {e}")))?;
+    let health_path = normalize_health_path(&input.health_path)?;
+    check_forward_listener(state, &parsed, input.forward_id.as_deref())?;
+    Ok(AgentInput {
+        name,
+        kind: input.kind,
+        forward_id: input.forward_id,
+        url,
+        health_path,
+    })
+}
+
+fn config_from_input(id: String, input: AgentInput) -> AgentConfig {
+    AgentConfig {
+        id,
+        name: input.name,
+        kind: input.kind,
+        forward_id: input.forward_id,
+        url: input.url,
+        health_path: input.health_path,
+    }
+}
+
+// --- CRUD ---
+
+/// Append a new agent and persist it (fresh uuid v4).
+pub async fn create(state: &std::sync::Arc<AppState>, input: AgentInput) -> Result<AgentConfig, AppError> {
+    let _guard = state.lock_agents().await;
+    let input = validate_input(state, input, None)?;
+    let config = config_from_input(Uuid::new_v4().to_string(), input);
+    state.upsert_agent(config.clone());
+    state.persist_agents().await?;
+    state.emit_agents_changed();
+    Ok(config)
+}
+
+/// Edit an existing agent, preserving its id.
+pub async fn update(
+    state: &std::sync::Arc<AppState>,
+    id: String,
+    input: AgentInput,
+) -> Result<AgentConfig, AppError> {
+    let _guard = state.lock_agents().await;
+    if state.get_agent(&id).is_none() {
+        return Err(AppError::NotFound(format!("agent {id}")));
+    }
+    let input = validate_input(state, input, Some(&id))?;
+    let config = config_from_input(id, input);
+    state.upsert_agent(config.clone());
+    state.persist_agents().await?;
+    state.emit_agents_changed();
+    Ok(config)
+}
+
+/// Delete an agent and persist the change. An open canvas is left to the
+/// frontend to close; the agent config alone owns nothing live.
+pub async fn delete(state: &std::sync::Arc<AppState>, id: &str) -> Result<(), AppError> {
+    let _guard = state.lock_agents().await;
+    if state.remove_agent(id) {
+        state.persist_agents().await?;
+        state.emit_agents_changed();
+    }
+    Ok(())
+}
+
+// --- Launch orchestration (PLAN.md §4.2) ---
+
+struct TunnelWait {
+    status: ForwardStatus,
+    error: Option<String>,
+}
+
+fn tunnel_error_message(state: &AppState, forward_id: &str) -> String {
+    let runtime = state.registry.runtime(forward_id);
+    let message = runtime
+        .as_ref()
+        .and_then(|r| r.last_error.clone())
+        .unwrap_or_else(|| "the tunnel failed to connect".into());
+    match runtime.and_then(|r| r.host_key_mismatch) {
+        Some(_) => format!("{message} (the server's host key changed; verify it in Connections)"),
+        None => message,
+    }
+}
+
+/// Bring a forward up and wait for a terminal status (`connected` or `error`),
+/// bounded by `timeout` (PLAN.md §4.2 step 1).
+async fn ensure_tunnel(
+    state: &std::sync::Arc<AppState>,
+    forward: &ForwardConfig,
+    timeout: Duration,
+) -> TunnelWait {
+    let id = forward.id.as_str();
+    match state.registry.current_status(id) {
+        Some(ForwardStatus::Connected) => {
+            return TunnelWait {
+                status: ForwardStatus::Connected,
+                error: None,
+            }
+        }
+        Some(ForwardStatus::Error) => {
+            if let Err(e) = engine::retry_forward(state, id).await {
+                return TunnelWait {
+                    status: ForwardStatus::Error,
+                    error: Some(e.to_string()),
+                };
+            }
+        }
+        Some(ForwardStatus::Disconnecting) => {}
+        Some(ForwardStatus::Connecting) => {}
+        Some(ForwardStatus::Disconnected) | None => {
+            if let Err(e) = engine::connect_forward(state, id).await {
+                let status = state
+                    .registry
+                    .current_status(id)
+                    .unwrap_or(ForwardStatus::Disconnected);
+                return TunnelWait {
+                    status,
+                    error: Some(e.to_string()),
+                };
+            }
+        }
+    }
+
+    let Some(mut status_rx) = state.registry.subscribe_status(id) else {
+        let status = state
+            .registry
+            .current_status(id)
+            .unwrap_or(ForwardStatus::Disconnected);
+        return TunnelWait {
+            status,
+            error: Some(format!("tunnel '{}' did not start", forward.name)),
+        };
+    };
+
+    let wait = async {
+        loop {
+            let current = *status_rx.borrow_and_update();
+            match current {
+                ForwardStatus::Connected | ForwardStatus::Error => return current,
+                ForwardStatus::Disconnected if !state.registry.contains(id) => return current,
+                _ => {}
+            }
+            if status_rx.changed().await.is_err() {
+                return state
+                    .registry
+                    .current_status(id)
+                    .unwrap_or(ForwardStatus::Disconnected);
+            }
+        }
+    };
+
+    match tokio::time::timeout(timeout, wait).await {
+        Ok(ForwardStatus::Connected) => TunnelWait {
+            status: ForwardStatus::Connected,
+            error: None,
+        },
+        Ok(ForwardStatus::Error) => TunnelWait {
+            status: ForwardStatus::Error,
+            error: Some(tunnel_error_message(state, id)),
+        },
+        Ok(other) => TunnelWait {
+            status: other,
+            error: Some(format!(
+                "tunnel '{}' is {}; it needs to be connected to launch this agent",
+                forward.name,
+                status_word(other)
+            )),
+        },
+        Err(_) => {
+            let status = state
+                .registry
+                .current_status(id)
+                .unwrap_or(ForwardStatus::Disconnected);
+            let detail = if status == ForwardStatus::Connecting {
+                format!("still connecting after {} s", timeout.as_secs())
+            } else {
+                format!("did not connect within {} s", timeout.as_secs())
+            };
+            TunnelWait {
+                status,
+                error: Some(format!("tunnel '{}' {detail}", forward.name)),
+            }
+        }
+    }
+}
+
+fn status_word(status: ForwardStatus) -> &'static str {
+    match status {
+        ForwardStatus::Disconnected => "disconnected",
+        ForwardStatus::Connecting => "connecting",
+        ForwardStatus::Connected => "connected",
+        ForwardStatus::Disconnecting => "disconnecting",
+        ForwardStatus::Error => "in error",
+    }
+}
+
+/// Probe `GET <origin><healthPath>` once (PLAN.md §4.2 step 2):
+/// 2xx/3xx → ready; 401/403 → needs sign-in; anything else → unreachable.
+async fn probe(base: &Url, health_path: &str) -> (AgentStatus, Option<u16>, Option<String>) {
+    let mut url = base.clone();
+    url.set_path(health_path);
+    url.set_query(None);
+    url.set_fragment(None);
+
+    let client = match reqwest::Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .connect_timeout(PROBE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                AgentStatus::Unreachable,
+                None,
+                Some(format!("could not prepare the health probe: {e}")),
+            )
+        }
+    };
+
+    match client.get(url).send().await {
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            if resp.status().is_success() || resp.status().is_redirection() {
+                (AgentStatus::Ready, Some(code), None)
+            } else if code == 401 || code == 403 {
+                (AgentStatus::NeedsSignIn, Some(code), None)
+            } else {
+                (
+                    AgentStatus::Unreachable,
+                    Some(code),
+                    Some(format!("the agent answered HTTP {code} at {health_path}")),
+                )
+            }
+        }
+        Err(e) => {
+            let message = if e.is_timeout() {
+                format!(
+                    "the agent did not answer within {} s",
+                    PROBE_TIMEOUT.as_secs()
+                )
+            } else {
+                format!("could not reach the agent at {health_path}: {e}")
+            };
+            (AgentStatus::Unreachable, None, Some(message))
+        }
+    }
+}
+
+/// Bring the agent's tunnel up (if it has one) and probe it. Never returns a
+/// token or credential; the URL is the stored loopback base URL.
+pub async fn prepare(state: &std::sync::Arc<AppState>, id: &str) -> Result<AgentLaunch, AppError> {
+    let agent = state
+        .get_agent(id)
+        .ok_or_else(|| AppError::NotFound(format!("agent {id}")))?;
+    // Re-validate the stored URL/health path: the config file is editable
+    // outside the app, and a query/token in it must never reach the canvas.
+    let normalized = normalize_url(&agent.url)?;
+    let health_path = normalize_health_path(&agent.health_path)?;
+    let base = Url::parse(&normalized)
+        .map_err(|e| AppError::InvalidInput(format!("invalid agent URL: {e}")))?;
+
+    let mut launch = AgentLaunch {
+        agent_id: agent.id.clone(),
+        url: normalized,
+        tunnel_status: None,
+        agent_status: AgentStatus::Unreachable,
+        http_status: None,
+        error: None,
+    };
+
+    if let Some(forward_id) = agent.forward_id.as_deref() {
+        let Some(forward) = state.get_config(forward_id) else {
+            launch.error = Some(format!(
+                "forward '{forward_id}' used by agent '{}' no longer exists",
+                agent.name
+            ));
+            return Ok(launch);
+        };
+        let tunnel = ensure_tunnel(state, &forward, TUNNEL_WAIT).await;
+        launch.tunnel_status = Some(tunnel.status);
+        if let Some(error) = tunnel.error {
+            launch.error = Some(error);
+            return Ok(launch);
+        }
+    }
+
+    let (status, http_status, error) = probe(&base, &health_path).await;
+    launch.agent_status = status;
+    launch.http_status = http_status;
+    launch.error = error;
+    Ok(launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_bare_host_port_and_localhost() {
+        assert_eq!(
+            normalize_url("127.0.0.1:43181").expect("bare host:port"),
+            "http://127.0.0.1:43181/"
+        );
+        assert_eq!(
+            normalize_url("http://localhost:43080/").expect("localhost"),
+            "http://127.0.0.1:43080/"
+        );
+    }
+
+    #[test]
+    fn rejects_secrets_and_non_loopback_urls() {
+        for bad in [
+            "http://127.0.0.1:43080/?token=secret",
+            "http://user:pw@127.0.0.1:43080/",
+            "http://tailnet-host:43080/",
+            "http://127.0.0.1/",
+            "ftp://127.0.0.1:43080/",
+        ] {
+            assert!(normalize_url(bad).is_err(), "expected rejection: {bad}");
+        }
+    }
+
+    #[test]
+    fn health_path_defaults_and_validates() {
+        assert_eq!(normalize_health_path("").expect("default"), "/");
+        assert_eq!(normalize_health_path(" /health ").expect("trim"), "/health");
+        assert!(normalize_health_path("health").is_err());
+        assert!(normalize_health_path("/health?x=1").is_err());
+    }
+}

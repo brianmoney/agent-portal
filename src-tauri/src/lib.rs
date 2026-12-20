@@ -168,6 +168,13 @@ pub fn run() {
             crate::canvas::canvas_set_bounds,
             crate::canvas::canvas_navigate,
             crate::canvas::canvas_close,
+            // Agents launcher (fork extension, M1)
+            crate::commands::agents::list_agents,
+            crate::commands::agents::create_agent,
+            crate::commands::agents::update_agent,
+            crate::commands::agents::delete_agent,
+            crate::commands::agents::prepare_agent,
+            crate::commands::agents::open_agent_url,
         ])
         .setup(|app| {
             // The log ring buffer must exist BEFORE tracing init so the layer

@@ -25,6 +25,7 @@ vi.mock("./events", () => {
     onGroupsChanged: register("onGroupsChanged"),
     onSettingsChanged: register("onSettingsChanged"),
     onVariablesChanged: register("onVariablesChanged"),
+    onAgentsChanged: register("onAgentsChanged"),
     onUpdateStatus: register("onUpdateStatus"),
     onUpdateProgress: register("onUpdateProgress"),
     onWindowFocus: register("onWindowFocus"),
@@ -94,6 +95,7 @@ const SNAPSHOT: AppSnapshot = {
       allowedEndpoints: [],
     },
   ],
+  agents: [],
   settings: SETTINGS,
   logs: [
     { level: "info", tunnelName: null, message: "boot", timestamp: "00:00:00" },

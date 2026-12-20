@@ -23,6 +23,7 @@
   import { paletteOpen } from "../stores/palette";
   import { pendingForm, pendingDelete } from "../stores/commands";
   import { pushToast } from "../ui/toast";
+  import { agentDraft } from "../stores/agents";
   import ConnectionList from "../components/ConnectionList.svelte";
   import TagFilterBar from "../components/TagFilterBar.svelte";
   import ForwardForm from "../components/ForwardForm.svelte";
@@ -418,6 +419,16 @@
           onEdit={(f) => (form = { mode: "edit", forward: f })}
           onDelete={(f) => (confirmTarget = f)}
           onViewLog={() => activeView.set("activity")}
+          onCreateAgent={(f) => {
+            agentDraft.set({
+              name: f.name,
+              kind: "web",
+              forwardId: f.id,
+              url: `http://127.0.0.1:${f.localPort}/`,
+              healthPath: "/",
+            });
+            activeView.set("agents");
+          }}
           onTrustHostKey={(f) => (trustId = f.id)}
           onEditGroup={(g) => (groupForm = { mode: "edit", group: g })}
           onDeleteGroup={(g) => (groupDeleteTarget = g)}

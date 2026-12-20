@@ -20,6 +20,7 @@ import type { UnlistenFn } from "./transport";
 import { appHydrate } from "./ipc";
 import {
   onEventsResumed,
+  onAgentsChanged,
   onForwardsChanged,
   onGroupsChanged,
   onLogCleared,
@@ -41,6 +42,7 @@ import {
   applyStatus,
 } from "./stores/forwards";
 import { applyGroups } from "./stores/groups";
+import { applyAgents } from "./stores/agents";
 import { appendLogLine, resetLogs, setLogs } from "./stores/logs";
 import { applySettings, setKeychainAvailable } from "./stores/settings";
 import { applyVariables } from "./stores/variables";
@@ -57,6 +59,7 @@ export async function hydrateAll(): Promise<void> {
   applyRuntimes(snap.runtimes);
   applyGroups(snap.groups);
   applyVariables(snap.variables);
+  applyAgents(snap.agents);
   applySettings(snap.settings);
   setLogs(snap.logs);
   applyUpdateStatus(snap.update);
@@ -78,6 +81,7 @@ export async function subscribeEvents(): Promise<UnlistenFn> {
     onGroupsChanged((e) => applyGroups(e.payload)),
     onSettingsChanged((e) => applySettings(e.payload)),
     onVariablesChanged((e) => applyVariables(e.payload)),
+    onAgentsChanged((e) => applyAgents(e.payload)),
     onUpdateStatus((e) => applyUpdateStatus(e.payload)),
     onUpdateProgress((e) => applyUpdateProgress(e.payload)),
     onWindowFocus(() => {

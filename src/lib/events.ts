@@ -15,6 +15,7 @@ import {
   type UnlistenFn,
 } from "./transport";
 import type {
+  AgentConfig,
   AppSettings,
   ForwardConfig,
   ForwardStatus,
@@ -35,6 +36,7 @@ export const EVENTS = {
   groupsChanged: "groups://changed",
   settingsChanged: "settings://changed",
   variablesChanged: "variables://changed",
+  agentsChanged: "agents://changed",
   updateStatus: "update://status",
   updateProgress: "update://progress",
   windowFocus: "window://focus",
@@ -91,6 +93,10 @@ export const onGroupsChanged = (
 export const onVariablesChanged = (
   cb: EventCallback<Variable[]>,
 ): Promise<UnlistenFn> => listen(EVENTS.variablesChanged, cb);
+
+export const onAgentsChanged = (
+  cb: EventCallback<AgentConfig[]>,
+): Promise<UnlistenFn> => listen(EVENTS.agentsChanged, cb);
 
 export const onSettingsChanged = (
   cb: EventCallback<AppSettings>,

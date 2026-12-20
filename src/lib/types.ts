@@ -125,6 +125,42 @@ export interface GroupInput {
   collapsed: boolean;
 }
 
+// --- Agents (fork extension; PLAN.md §4) ---
+
+export type AgentKind = "dsh" | "opencode" | "web";
+
+/**
+ * A saved launcher entry for an HTTP-reachable agent. `url` is always the
+ * loopback base URL (`http://127.0.0.1:<port>/`), never a token or sign-in
+ * link — those are pasted in the canvas at runtime and never persisted.
+ */
+export interface AgentConfig {
+  id: string;
+  name: string;
+  kind: AgentKind;
+  /** Forward id to connect first; null opens `url` directly. */
+  forwardId: string | null;
+  url: string;
+  /** Absolute path probed on the agent's origin to decide readiness. */
+  healthPath: string;
+}
+
+/** Create/update payload for an agent — no `id`. */
+export type AgentInput = Omit<AgentConfig, "id">;
+
+export type AgentStatus = "ready" | "needsSignIn" | "unreachable";
+
+/** Result of `prepare_agent` (PLAN.md §4.2). */
+export interface AgentLaunch {
+  agentId: string;
+  url: string;
+  /** null for a direct-URL agent (no tunnel touched). */
+  tunnelStatus: ForwardStatus | null;
+  agentStatus: AgentStatus;
+  httpStatus: number | null;
+  error: string | null;
+}
+
 // --- Settings (spec 04 §3) ---
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -200,6 +236,7 @@ export interface AppSnapshot {
   forwards: ForwardConfig[];
   groups: TunnelGroup[];
   variables: Variable[];
+  agents: AgentConfig[];
   settings: AppSettings;
   logs: LogEntry[];
   runtimes: [string, ForwardRuntime][];

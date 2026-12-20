@@ -68,6 +68,11 @@ tauri-plugin-clipboard-manager = { version = "2", optional = true }
 # impls use plain `async fn` — no `async-trait` crate needed anymore. Keys now
 # live under `russh::keys` (the separate `russh-keys` crate is gone).
 russh = "0.62"
+# Health probe for the Agents launcher (PLAN.md §4.2). Loopback HTTP only; TLS
+# uses the same rustls provider as tauri-plugin-updater's reqwest.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# URL parsing for stored agent URLs (already in the tree via tauri/reqwest).
+url = "2"
 # No-echo password prompt for `set-password` / `add --password` / `web set-password`.
 rpassword = "7"
 

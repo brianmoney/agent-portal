@@ -1,30 +1,79 @@
 <script lang="ts">
   /**
-   * Agents view (SPIKE): proves the desktop canvas host — a native child webview
-   * loaded with a loopback agent URL and positioned over the pane below. Real
-   * agent records / launch orchestration replace the manual URL field in M1/M2
-   * (PLAN.md §4). The page itself is never iframed.
+   * Agents view (PLAN.md §4): the launcher cards and the native canvas host.
+   * Clicking an agent runs `prepare_agent` (connect its forward if any, wait,
+   * probe its health path), then opens the returned loopback URL in the native
+   * child webview — or in the system browser via "Open". The agent page is
+   * never iframed; a token / sign-in link is pasted in the bar above at
+   * runtime and never saved.
    */
   import { onDestroy, onMount } from "svelte";
+  import type {
+    AgentConfig,
+    AgentInput,
+    AgentKind,
+    ForwardStatus,
+  } from "../types";
+  import { agents, agentDraft } from "../stores/agents";
+  import { forwards } from "../stores/forwards";
   import { canvasHost } from "../canvas";
-  import type { CanvasBounds } from "../types";
   import { isWeb } from "../runtime";
+  import { deleteAgent, openAgentUrl, prepareAgent } from "../ipc";
+  import { pushToast } from "../ui/toast";
   import Button from "../components/ui/Button.svelte";
   import Icon from "../components/ui/Icon.svelte";
+  import ConfirmDialog from "../components/ConfirmDialog.svelte";
+  import AgentFormDialog from "../components/AgentFormDialog.svelte";
 
-  // The step-0 test agent (`node scripts/spike-dummy.mjs`, started together by
-  // `scripts/dev-spike.ps1`). Real DSH/OpenCode URLs replace this in M1.
-  const DEFAULT_URL = "http://127.0.0.1:43181/";
+  type LaunchState =
+    | { phase: "preparing" }
+    | {
+        phase: "ready" | "needsSignIn";
+        url: string;
+        tunnelStatus: ForwardStatus | null;
+        httpStatus: number | null;
+      }
+    | { phase: "unreachable"; error: string };
 
-  let url = $state(DEFAULT_URL);
-  let pane = $state<HTMLDivElement | null>(null);
+  const KIND_LABEL: Record<AgentKind, string> = {
+    dsh: "DSH",
+    opencode: "OpenCode",
+    web: "Web",
+  };
+
+  let form = $state<{
+    mode: "add" | "edit";
+    agent?: AgentConfig;
+    draft?: AgentInput | null;
+  } | null>(null);
+  let confirmTarget = $state<AgentConfig | null>(null);
+  let deleting = $state(false);
+  let launchState = $state<Record<string, LaunchState>>({});
+
   let open = $state(false);
-  let busy = $state(false);
-  let error = $state("");
+  let activeId = $state<string | null>(null);
+  let canvasUrl = $state("");
+  let canvasError = $state("");
+  let launchingId = $state<string | null>(null);
 
-  function measure(): CanvasBounds | null {
-    if (!pane) return null;
-    const r = pane.getBoundingClientRect();
+  let stage = $state<HTMLDivElement | null>(null);
+  let observer: ResizeObserver | null = null;
+
+  const activeAgent = $derived($agents.find((a) => a.id === activeId) ?? null);
+  const activeState = $derived(activeId ? launchState[activeId] : undefined);
+
+  // A Connections row's "Create agent…" opens the New agent dialog here.
+  $effect(() => {
+    const draft = $agentDraft;
+    if (draft) {
+      form = { mode: "add", draft };
+      agentDraft.set(null);
+    }
+  });
+
+  function measure() {
+    if (!stage) return null;
+    const r = stage.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
     return { x: r.left, y: r.top, width: r.width, height: r.height };
   }
@@ -44,57 +93,139 @@
     return e instanceof Error ? e.message : String(e);
   }
 
-  async function openCanvas(): Promise<void> {
+  function forwardLabel(agent: AgentConfig): string {
+    if (!agent.forwardId) return "Direct URL";
+    const f = $forwards.find((x) => x.id === agent.forwardId);
+    return f ? `via ${f.name}` : "forward missing";
+  }
+
+  async function openCanvasFor(id: string, url: string): Promise<void> {
     if (!canvasHost) {
-      error = "The canvas is only available in the desktop app.";
+      canvasError = "The canvas is only available in the desktop app.";
       return;
     }
     const b = measure();
     if (!b) {
-      error = "The canvas pane has no size yet.";
+      canvasError = "The canvas pane has no size yet.";
       return;
     }
-    error = "";
-    busy = true;
+    canvasError = "";
     try {
-      await canvasHost.open(url.trim(), b);
+      await canvasHost.open(url, b);
+      activeId = id;
+      canvasUrl = url;
       open = true;
     } catch (e) {
-      error = message(e);
-      open = false;
-    } finally {
-      busy = false;
+      canvasError = message(e);
     }
   }
 
-  async function reload(): Promise<void> {
-    if (!canvasHost || !open) return;
-    error = "";
+  async function runAgent(
+    agent: AgentConfig,
+    target: "canvas" | "browser",
+  ): Promise<void> {
+    if (launchingId !== null) return;
+    launchingId = agent.id;
+    canvasError = "";
+    launchState = { ...launchState, [agent.id]: { phase: "preparing" } };
     try {
-      await canvasHost.navigate(url.trim());
+      const res = await prepareAgent(agent.id);
+      if (res.agentStatus === "unreachable") {
+        launchState = {
+          ...launchState,
+          [agent.id]: {
+            phase: "unreachable",
+            error: res.error ?? "The agent is unreachable.",
+          },
+        };
+        return;
+      }
+      launchState = {
+        ...launchState,
+        [agent.id]: {
+          phase: res.agentStatus === "needsSignIn" ? "needsSignIn" : "ready",
+          url: res.url,
+          tunnelStatus: res.tunnelStatus,
+          httpStatus: res.httpStatus,
+        },
+      };
+      if (target === "browser") {
+        await openAgentUrl(res.url);
+      } else {
+        await openCanvasFor(agent.id, res.url);
+      }
     } catch (e) {
-      error = message(e);
+      launchState = {
+        ...launchState,
+        [agent.id]: { phase: "unreachable", error: message(e) },
+      };
+    } finally {
+      launchingId = null;
+    }
+  }
+
+  async function reloadCanvas(): Promise<void> {
+    if (!canvasHost || !open) return;
+    canvasError = "";
+    try {
+      await canvasHost.navigate(canvasUrl.trim());
+    } catch (e) {
+      canvasError = message(e);
+    }
+  }
+
+  async function openCanvasInBrowser(): Promise<void> {
+    canvasError = "";
+    try {
+      await openAgentUrl(canvasUrl.trim());
+    } catch (e) {
+      canvasError = message(e);
     }
   }
 
   async function closeCanvas(): Promise<void> {
     if (!canvasHost) return;
-    error = "";
+    canvasError = "";
     try {
       await canvasHost.close();
     } catch (e) {
-      error = message(e);
+      canvasError = message(e);
     } finally {
       open = false;
+      activeId = null;
     }
   }
 
-  let observer: ResizeObserver | null = null;
+  async function confirmDelete(): Promise<void> {
+    const target = confirmTarget;
+    if (!target || deleting) return;
+    deleting = true;
+    try {
+      if (activeId === target.id) {
+        if (canvasHost && open) {
+          await canvasHost.close().catch(() => {});
+        }
+        open = false;
+        activeId = null;
+      }
+      await deleteAgent(target.id);
+      const next = { ...launchState };
+      delete next[target.id];
+      launchState = next;
+      pushToast("Agent deleted", { tone: "success" });
+      confirmTarget = null;
+    } catch (e) {
+      pushToast(`Delete failed: ${message(e)}`, { tone: "error" });
+    } finally {
+      deleting = false;
+    }
+  }
+
   const onWindowResize = (): void => void syncBounds();
 
   onMount(() => {
     observer = new ResizeObserver(() => void syncBounds());
-    if (pane) observer.observe(pane);
+    if (stage) observer.observe(stage);
     window.addEventListener("resize", onWindowResize);
   });
 
@@ -109,34 +240,48 @@
   <header class="head">
     <h1 class="title">Agents</h1>
     <p class="subtitle">
-      Spike canvas — a native child webview over the tunnel engine. Loopback
-      URLs only; a missing scheme defaults to http://.
+      Open an agent's tunnel and load its UI in the native canvas. URLs are
+      loopback only; paste a token or pairing link in the bar at runtime.
     </p>
   </header>
 
-  <div class="bar">
-    <div class="url-field">
-      <Icon name="terminal" size={15} />
-      <input
-        class="url"
-        bind:value={url}
-        aria-label="Agent URL"
-        placeholder="http://127.0.0.1:43080/"
-        spellcheck="false"
-        autocomplete="off"
-        onkeydown={(e) => {
-          if (e.key === "Enter") void (open ? reload() : openCanvas());
-        }}
-      />
-    </div>
-    {#if open}
+  {#if open}
+    <div class="bar">
+      {#if activeAgent}
+        <span class="active-name">
+          <Icon name="monitor" size={15} />
+          {activeAgent.name}
+        </span>
+      {/if}
+      <div class="url-field">
+        <Icon name="terminal" size={15} />
+        <input
+          class="url"
+          bind:value={canvasUrl}
+          aria-label="Canvas URL (paste a sign-in or pairing link here)"
+          placeholder="http://127.0.0.1:43080/"
+          spellcheck="false"
+          autocomplete="off"
+          onkeydown={(e) => {
+            if (e.key === "Enter") void reloadCanvas();
+          }}
+        />
+      </div>
       <Button
         variant="secondary"
         size="sm"
         iconLeft="play"
-        onclick={() => void reload()}
+        onclick={() => void reloadCanvas()}
       >
         Reload
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        iconLeft="plug"
+        onclick={() => void openCanvasInBrowser()}
+      >
+        Open in browser
       </Button>
       <Button
         variant="secondary"
@@ -146,49 +291,187 @@
       >
         Close
       </Button>
-    {:else}
+    </div>
+  {:else}
+    <div class="bar">
       <Button
         variant="primary"
         size="sm"
-        iconLeft="monitor"
-        loading={busy}
-        disabled={busy || isWeb}
-        onclick={() => void openCanvas()}
+        iconLeft="plus"
+        onclick={() => (form = { mode: "add" })}
       >
-        Open in canvas
+        Add agent
       </Button>
-    {/if}
-  </div>
+      <span class="bar-hint">
+        Or use “Create agent…” on a Connections row to copy its forward.
+      </span>
+    </div>
+  {/if}
 
+  {#if canvasError}
+    <div class="error" role="alert">
+      <Icon name="alert-triangle" size={14} />
+      <span>{canvasError}</span>
+    </div>
+  {/if}
+  {#if open && activeState?.phase === "needsSignIn"}
+    <div class="signin" role="status">
+      <Icon name="info" size={14} />
+      <span>
+        The agent is reachable but needs sign-in. Copy its token / pairing link,
+        paste it in the URL field above, and press Reload. It is never saved.
+      </span>
+    </div>
+  {/if}
   {#if isWeb}
     <div class="error" role="alert">
       <Icon name="alert-triangle" size={14} />
       <span>The canvas is only available in the desktop app.</span>
     </div>
   {/if}
-  {#if error}
-    <div class="error" role="alert">
-      <Icon name="alert-triangle" size={14} />
-      <span>{error}</span>
-    </div>
-  {/if}
 
-  <div class="canvas-wrap">
-    <div class="pane" class:open bind:this={pane}>
-      {#if !open}
-        <div class="placeholder">
-          <Icon name="monitor" size={28} />
-          <p class="lead">Open a loopback agent URL in the native canvas.</p>
-          <p class="hint">
-            The agent loads in its own webview — not an iframe — so cookies,
-            WebSockets and sign-in behave as in a browser. Paste a token /
-            pairing URL and reload to sign in.
-          </p>
-        </div>
-      {/if}
-    </div>
+  <div class="stage" bind:this={stage}>
+    {#if open}
+      <div class="pane">
+        <span class="pane-note">Agent canvas open</span>
+      </div>
+    {:else if $agents.length === 0}
+      <div class="empty">
+        <Icon name="monitor" size={28} />
+        <p class="lead">No agents yet</p>
+        <p class="hint">
+          Add an agent for a local or tunneled web UI (DSH, OpenCode, or any
+          HTTP agent). Its URL is saved without a token; sign-in links are
+          pasted in the canvas.
+        </p>
+        <Button
+          variant="primary"
+          iconLeft="plus"
+          onclick={() => (form = { mode: "add" })}
+        >
+          Add your first agent
+        </Button>
+      </div>
+    {:else}
+      <div class="list">
+        {#each $agents as agent (agent.id)}
+          {@const st = launchState[agent.id]}
+          {@const busy = launchingId === agent.id}
+          <article class="card" data-agent-id={agent.id}>
+            <header class="card-head">
+              <h2 class="card-name">{agent.name}</h2>
+              <span class="kind">{KIND_LABEL[agent.kind]}</span>
+            </header>
+            <dl class="meta">
+              <div>
+                <dt>Tunnel</dt>
+                <dd>{forwardLabel(agent)}</dd>
+              </div>
+              <div>
+                <dt>URL</dt>
+                <dd class="mono">{agent.url}</dd>
+              </div>
+            </dl>
+
+            {#if st}
+              <div
+                class="state"
+                class:ok={st.phase === "ready"}
+                class:warn={st.phase === "needsSignIn"}
+                class:bad={st.phase === "unreachable"}
+                role="status"
+              >
+                {#if st.phase === "preparing"}
+                  <Icon name="clock" size={14} />
+                  <span>Connecting tunnel and checking the agent…</span>
+                {:else if st.phase === "ready"}
+                  <Icon name="check" size={14} />
+                  <span
+                    >Ready{st.httpStatus
+                      ? ` (HTTP ${st.httpStatus})`
+                      : ""}</span
+                  >
+                {:else if st.phase === "needsSignIn"}
+                  <Icon name="info" size={14} />
+                  <span>
+                    Reachable — sign-in needed{st.httpStatus
+                      ? ` (HTTP ${st.httpStatus})`
+                      : ""}
+                  </span>
+                {:else if st.phase === "unreachable"}
+                  <Icon name="alert-triangle" size={14} />
+                  <span>{st.error}</span>
+                {/if}
+              </div>
+            {/if}
+
+            <div class="actions">
+              <Button
+                variant="primary"
+                size="sm"
+                iconLeft="monitor"
+                loading={busy}
+                disabled={busy || isWeb}
+                onclick={() => void runAgent(agent, "canvas")}
+              >
+                Open in canvas
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconLeft="play"
+                disabled={busy}
+                onclick={() => void runAgent(agent, "browser")}
+              >
+                Open
+              </Button>
+              <span class="spacer"></span>
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly="pencil"
+                ariaLabel={`Edit ${agent.name}`}
+                title="Edit agent"
+                onclick={() => (form = { mode: "edit", agent })}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                iconOnly="trash"
+                ariaLabel={`Delete ${agent.name}`}
+                title="Delete agent"
+                onclick={() => (confirmTarget = agent)}
+              />
+            </div>
+          </article>
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>
+
+{#if form}
+  <AgentFormDialog
+    mode={form.mode}
+    agent={form.agent}
+    draft={form.draft ?? null}
+    forwards={$forwards}
+    onClose={() => (form = null)}
+  />
+{/if}
+
+{#if confirmTarget}
+  <ConfirmDialog
+    title="Delete agent?"
+    confirmLabel="Delete"
+    busy={deleting}
+    onConfirm={() => void confirmDelete()}
+    onClose={() => (confirmTarget = null)}
+  >
+    Delete “{confirmTarget.name}”? Any open canvas for it closes. Its tunnel
+    configuration, if any, is kept in Connections.
+  </ConfirmDialog>
+{/if}
 
 <style>
   .agents {
@@ -197,8 +480,8 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
-    padding: var(--sp-7) var(--sp-8) var(--sp-8);
-    gap: var(--sp-4);
+    padding: var(--sp-7) var(--sp-7) var(--sp-6);
+    gap: var(--sp-3);
   }
   .head {
     display: flex;
@@ -221,16 +504,34 @@
   .bar {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-height: var(--hit-min);
+  }
+  .bar-hint {
+    font-size: var(--fs-body-sm);
+    color: var(--text-2);
+  }
+  .active-name {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-weight: 600;
+    font-size: var(--fs-body-sm);
+    color: var(--text);
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .url-field {
     flex: 1;
-    min-width: 0;
+    min-width: 180px;
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
+    gap: var(--sp-2);
     height: var(--hit-min);
-    padding: 0 var(--sp-4);
+    padding: 0 var(--sp-3);
     background: var(--surface);
     border: var(--border-w) solid var(--border);
     border-radius: var(--radius-sm);
@@ -251,34 +552,47 @@
     font-family: var(--font-mono);
     font-size: var(--fs-mono);
   }
-  .error {
+  .error,
+  .signin {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-4);
     border-radius: var(--radius-sm);
+    font-size: var(--fs-body-sm);
+    line-height: 1.4;
+  }
+  .error {
     background: var(--status-error-bg);
     color: var(--status-error-fg);
-    font-size: var(--fs-body-sm);
   }
-  .canvas-wrap {
+  .signin {
+    background: var(--status-pending-bg);
+    color: var(--status-pending-fg);
+  }
+  .stage {
     flex: 1;
     min-height: 0;
-    display: flex;
-  }
-  .pane {
-    flex: 1;
     min-width: 0;
-    min-height: 0;
     display: flex;
-    align-items: center;
-    justify-content: center;
     border: var(--border-w) solid var(--divider);
     border-radius: var(--radius-md);
     background: var(--surface);
+    overflow: hidden;
   }
-  .placeholder {
-    max-width: 420px;
+  .pane {
+    flex: 1;
+    display: grid;
+    place-items: center;
+  }
+  .pane-note {
+    font-size: var(--fs-body-sm);
+    color: var(--text-3);
+  }
+  .empty {
+    flex: 1;
+    max-width: 440px;
+    margin: auto;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -290,11 +604,114 @@
   .lead {
     margin: 0;
     font-size: var(--fs-body);
+    font-weight: 600;
     color: var(--text);
   }
   .hint {
-    margin: 0;
+    margin: 0 0 var(--sp-2);
     font-size: var(--fs-body-sm);
     color: var(--text-2);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    align-content: start;
+    gap: var(--sp-4);
+    padding: var(--sp-4);
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    border: var(--border-w) solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-2);
+    min-width: 0;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .card-name {
+    margin: 0;
+    font-size: var(--fs-title-sm);
+    line-height: var(--lh-title-sm);
+    font-weight: 600;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .kind {
+    flex: none;
+    padding: 2px var(--sp-2);
+    border-radius: var(--radius-full);
+    background: var(--accent-subtle);
+    color: var(--accent-text);
+    font-size: var(--fs-body-sm);
+    font-weight: 600;
+  }
+  .meta {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .meta div {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: baseline;
+    min-width: 0;
+  }
+  .meta dt {
+    flex: none;
+    font-size: var(--fs-body-sm);
+    color: var(--text-3);
+    min-width: 52px;
+  }
+  .meta dd {
+    margin: 0;
+    min-width: 0;
+    font-size: var(--fs-body-sm);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .meta .mono {
+    font-family: var(--font-mono);
+    font-size: var(--fs-mono-sm);
+  }
+  .state {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-body-sm);
+    line-height: 1.4;
+  }
+  .state.ok {
+    background: var(--status-connected-bg);
+    color: var(--status-connected-fg);
+  }
+  .state.warn {
+    background: var(--status-pending-bg);
+    color: var(--status-pending-fg);
+  }
+  .state.bad {
+    background: var(--status-error-bg);
+    color: var(--status-error-fg);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .spacer {
+    flex: 1;
   }
 </style>

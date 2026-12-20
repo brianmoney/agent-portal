@@ -31,7 +31,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 /// `localhost` is rewritten to `127.0.0.1` because agent sessions are
 /// origin-scoped (a `localhost` session is a different origin from
 /// `127.0.0.1`, PLAN.md §3).
-fn parse_loopback_url(raw: &str) -> Result<Url> {
+pub(crate) fn parse_loopback_url(raw: &str) -> Result<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(

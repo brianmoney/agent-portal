@@ -46,6 +46,8 @@
     onEdit: () => void;
     onDelete: () => void;
     onViewLog: () => void;
+    /** Create an agent launcher entry from this forward (fork; M1). */
+    onCreateAgent?: () => void;
     /** Open the "trust the new host key" confirm (owned by the view). */
     onTrustHostKey?: () => void;
     /** Arrow-key selection move (delegated to the list). */
@@ -68,6 +70,7 @@
     onEdit,
     onDelete,
     onViewLog,
+    onCreateAgent,
     onTrustHostKey,
     onNav,
     onReorder,
@@ -191,6 +194,15 @@
       run: () => void copyCommand(),
     },
     { label: "Edit", icon: "pencil", run: onEdit },
+    ...(onCreateAgent
+      ? [
+          {
+            label: "Create agent…",
+            icon: "monitor" as const,
+            run: onCreateAgent,
+          },
+        ]
+      : []),
     { label: "Duplicate", icon: "files", run: () => void duplicate() },
     { label: "Assign group", icon: "folder", submenu: assignSubmenu },
     { label: "Delete", icon: "trash", danger: true, run: onDelete },

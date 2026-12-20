@@ -19,7 +19,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::error::AppError;
-use crate::state::models::{AppSettings, ForwardConfig, TunnelGroup, Variable};
+use crate::state::models::{AgentConfig, AppSettings, ForwardConfig, TunnelGroup, Variable};
 
 /// Canonical config filename in the v2 `app_config_dir` (spec 03 §7). Same name
 /// as v1 on purpose; the directory differs (handled by migration, spec 04 §12).
@@ -44,6 +44,10 @@ pub struct ConfigDocument {
     /// `hasStoredValue` flag; the value lives in the credential store.
     #[serde(default)]
     pub variables: Vec<Variable>,
+    /// Agent launcher entries (fork extension, PLAN.md §4). Absent in upstream
+    /// files, hence `default`; upstream ignores the unknown field.
+    #[serde(default)]
+    pub agents: Vec<AgentConfig>,
     #[serde(default)]
     pub settings: AppSettings,
 }
@@ -56,6 +60,7 @@ impl Default for ConfigDocument {
             forwards: Vec::new(),
             groups: Vec::new(),
             variables: Vec::new(),
+            agents: Vec::new(),
             settings: AppSettings::default(),
         }
     }
@@ -152,6 +157,15 @@ impl ConfigStore {
         let _guard = self.write_lock.lock().await;
         let mut doc = self.read_merge_base().await;
         doc.variables = variables;
+        doc.schema_version = SCHEMA_VERSION;
+        self.write_document_locked(&doc).await
+    }
+
+    /// Read-merge-write: replace only `agents`, preserving the rest.
+    pub async fn save_agents(&self, agents: Vec<AgentConfig>) -> Result<(), AppError> {
+        let _guard = self.write_lock.lock().await;
+        let mut doc = self.read_merge_base().await;
+        doc.agents = agents;
         doc.schema_version = SCHEMA_VERSION;
         self.write_document_locked(&doc).await
     }
