@@ -1,7 +1,24 @@
 <script lang="ts">
+  import { onDestroy, onMount } from "svelte";
   import { fade } from "svelte/transition";
+  import type { AgentConfig } from "./lib/types";
   import { connectedCount } from "./lib/stores/forwards";
   import { keychainUnavailable } from "./lib/stores/settings";
+  import { agents, requestAddAgent } from "./lib/stores/agents";
+  import {
+    activeAgentId,
+    agentActivity,
+    agentLaunchState,
+    agentLinkBarOpen,
+    readyAgents,
+    agentDot,
+    refreshAgentActivity,
+    requestOpenAgent,
+    toggleAgentLinkBar,
+    reloadActiveCanvas,
+    openActiveInBrowser,
+    closeActiveCanvas,
+  } from "./lib/agentWorkspace";
   import { activeView, type ViewId } from "./lib/ui/view";
   import { isMacOS } from "./lib/ui/platform";
   import { isWeb } from "./lib/runtime";
@@ -42,16 +59,36 @@
     };
   });
 
-  const NAV: {
+  // Secondary destinations live at the bottom of the rail; agents live at the
+  // top under the Agents heading.
+  const BOTTOM_NAV: {
     id: ViewId;
-    icon: "monitor" | "plug" | "activity" | "settings";
+    icon: "plug" | "activity" | "settings";
     label: string;
   }[] = [
-    { id: "agents", icon: "monitor", label: "Agents" },
     { id: "connections", icon: "plug", label: "Connections" },
     { id: "activity", icon: "activity", label: "Activity" },
     { id: "settings", icon: "settings", label: "Settings" },
   ];
+
+  function openAgentFromRail(agent: AgentConfig): void {
+    if ($activeView !== "agents") activeView.set("agents");
+    requestOpenAgent(agent.id);
+  }
+
+  function addAgentFromRail(): void {
+    if ($activeView !== "agents") activeView.set("agents");
+    requestAddAgent();
+  }
+
+  let activityTimer: ReturnType<typeof setInterval> | null = null;
+  onMount(() => {
+    void refreshAgentActivity();
+    activityTimer = setInterval(() => void refreshAgentActivity(), 5000);
+  });
+  onDestroy(() => {
+    if (activityTimer !== null) clearInterval(activityTimer);
+  });
 
   function onKeydown(e: KeyboardEvent): void {
     if (!(e.metaKey || e.ctrlKey)) return;
@@ -98,34 +135,143 @@
 
   <div class="main">
     <nav class="rail" class:compact aria-label="Primary">
-      <div class="rail-items">
-        {#each NAV as item (item.id)}
-          <SidebarItem
-            icon={item.icon}
-            label={item.label}
-            active={$activeView === item.id}
-            badge={item.id === "connections" ? $connectedCount : undefined}
-            {compact}
-            onclick={() => activeView.set(item.id)}
-          />
-        {/each}
-      </div>
+      <section class="agents-section" aria-label="Agents">
+        <div class="agents-head" class:compact>
+          <button
+            type="button"
+            class="agents-title"
+            class:active={$activeView === "agents"}
+            class:compact
+            aria-label="Agents"
+            title="Agents"
+            onclick={() => activeView.set("agents")}
+          >
+            <Icon name="monitor" size={15} />
+            {#if !compact}
+              <span class="agents-label">Agents</span>
+            {/if}
+          </button>
+          <button
+            type="button"
+            class="rail-icon-btn"
+            aria-label="Add agent"
+            title="Add agent"
+            onclick={addAgentFromRail}
+          >
+            <Icon name="plus" size={15} />
+          </button>
+        </div>
 
-      <!-- Persistent ⌘K affordance (spec §2: always visible in the rail). -->
-      <button
-        type="button"
-        class="palette-cue"
-        class:compact
-        aria-label="Open command palette"
-        title="Command palette (⌘K)"
-        onclick={togglePalette}
-      >
-        <Icon name="search" size={15} />
-        {#if !compact}
-          <span class="cue-label">Search</span>
-          <span class="cue-kbd mono">⌘K</span>
+        <ul class="agent-list" class:compact aria-label="Agents">
+          {#each $agents as agent (agent.id)}
+            {@const info = agentDot(
+              agent.id,
+              $agentLaunchState,
+              $agentActivity,
+              $readyAgents,
+            )}
+            {@const current = $activeAgentId === agent.id}
+            <li>
+              <button
+                type="button"
+                class="agent-row"
+                class:active={current}
+                class:compact
+                aria-current={current ? "page" : undefined}
+                aria-label={`${agent.name}: ${info.label}`}
+                title={`${agent.name} — ${info.label}`}
+                onclick={() => openAgentFromRail(agent)}
+              >
+                <span
+                  class={`dot ${info.tone}`}
+                  class:pulse={info.pulse}
+                  aria-hidden="true"
+                ></span>
+                {#if !compact}
+                  <span class="agent-name">{agent.name}</span>
+                {/if}
+              </button>
+            </li>
+          {/each}
+          {#if $agents.length === 0 && !compact}
+            <li class="agent-empty">No agents yet</li>
+          {/if}
+        </ul>
+
+        {#if $activeAgentId}
+          <div class="canvas-tools" class:compact>
+            <button
+              type="button"
+              class="tool-btn"
+              aria-label="Reload agent page"
+              title="Reload agent page"
+              onclick={() => void reloadActiveCanvas()}
+            >
+              <Icon name="refresh-cw" size={14} />
+            </button>
+            <button
+              type="button"
+              class="tool-btn"
+              aria-label="Open agent in browser"
+              title="Open agent in browser"
+              onclick={() => void openActiveInBrowser()}
+            >
+              <Icon name="play" size={14} />
+            </button>
+            <button
+              type="button"
+              class="tool-btn"
+              class:on={$agentLinkBarOpen}
+              aria-pressed={$agentLinkBarOpen}
+              aria-label="Paste pairing link"
+              title="Paste pairing / sign-in link"
+              onclick={toggleAgentLinkBar}
+            >
+              <Icon name="key-round" size={14} />
+            </button>
+            <button
+              type="button"
+              class="tool-btn"
+              aria-label="Close canvas"
+              title="Close canvas"
+              onclick={() => void closeActiveCanvas()}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
         {/if}
-      </button>
+      </section>
+
+      <div class="rail-bottom">
+        <div class="rail-items">
+          {#each BOTTOM_NAV as item (item.id)}
+            <SidebarItem
+              icon={item.icon}
+              label={item.label}
+              active={$activeView === item.id}
+              badge={item.id === "connections" ? $connectedCount : undefined}
+              {compact}
+              onclick={() => activeView.set(item.id)}
+            />
+          {/each}
+        </div>
+
+        <!-- Persistent ⌘K affordance (spec §2: always visible in the rail). -->
+        <button
+          type="button"
+          class="palette-cue"
+          class:compact
+          aria-label="Open command palette"
+          title="Command palette (⌘K)"
+          onclick={togglePalette}
+        >
+          <Icon name="search" size={15} />
+          {#if !compact}
+            <span class="cue-label">Search</span>
+            <span class="cue-kbd mono">⌘K</span>
+          {/if}
+        </button>
+      </div>
     </nav>
 
     <main class="content">
@@ -199,7 +345,7 @@
   .main {
     flex: 1;
     display: grid;
-    grid-template-columns: 176px 1fr;
+    grid-template-columns: 184px 1fr;
     min-height: 0;
   }
   .main:has(.rail.compact) {
@@ -207,15 +353,241 @@
   }
 
   .rail {
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    padding: var(--sp-4) var(--sp-3);
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-2) var(--sp-2);
     border-right: var(--border-w) solid var(--divider);
     background: var(--bg);
     overflow: hidden;
   }
   .rail.compact {
-    padding: var(--sp-4) var(--sp-2);
+    padding: var(--sp-3) var(--sp-2) var(--sp-2);
+    align-items: center;
+  }
+  .agents-section {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .rail.compact .agents-section {
+    align-items: center;
+  }
+  .agents-head {
+    flex: none;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .agents-head.compact {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--sp-2);
+  }
+  .agents-title {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .agents-title:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .agents-title.active {
+    background: var(--active);
+    color: var(--text);
+  }
+  .agents-title.compact {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+  .agents-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-body-sm);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .rail-icon-btn {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .rail-icon-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .rail-icon-btn:focus-visible,
+  .agents-title:focus-visible,
+  .agent-row:focus-visible,
+  .tool-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+  .agent-list {
+    box-sizing: border-box;
+    list-style: none;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    scrollbar-width: thin;
+  }
+  .agent-list.compact {
+    align-items: center;
+  }
+  .agent-row {
+    box-sizing: border-box;
+    width: 100%;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-2);
+    border: var(--border-w) solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+  }
+  .agent-row:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .agent-row.active {
+    background: var(--active);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .agent-row.compact {
+    width: 34px;
+    height: 34px;
+    justify-content: center;
+    padding: 0;
+  }
+  .agent-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-body-sm);
+  }
+  .agent-empty {
+    padding: var(--sp-2) var(--sp-1);
+    font-size: var(--fs-body-sm);
+    color: var(--text-3);
+    text-align: center;
+  }
+  .dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: var(--radius-full);
+    background: var(--status-idle);
+  }
+  .dot.green {
+    background: var(--status-connected);
+  }
+  .dot.yellow {
+    background: var(--status-pending);
+  }
+  .dot.red {
+    background: var(--status-error);
+  }
+  .dot.gray {
+    background: var(--status-idle);
+  }
+  .dot.pulse {
+    animation: rail-dot-pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes rail-dot-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.3;
+    }
+  }
+  .canvas-tools {
+    flex: none;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding-top: var(--sp-2);
+    border-top: var(--border-w) solid var(--divider);
+  }
+  .canvas-tools.compact {
+    flex-direction: column;
+    align-items: center;
+  }
+  .tool-btn {
+    width: 32px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .tool-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .tool-btn.on {
+    background: var(--active);
+    color: var(--accent-text);
+  }
+  .rail-bottom {
+    flex: none;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: var(--border-w) solid var(--divider);
+  }
+  .rail.compact .rail-bottom {
     align-items: center;
   }
   .rail-items {
@@ -224,9 +596,11 @@
     gap: var(--sp-1);
     width: 100%;
   }
+  .rail.compact .rail-items {
+    align-items: center;
+  }
 
   .palette-cue {
-    margin-top: auto;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
