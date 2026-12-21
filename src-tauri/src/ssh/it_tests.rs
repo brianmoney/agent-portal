@@ -7,10 +7,12 @@
 //! Coverage: end-to-end forward + byte counters (§1/§6), connection-lost via
 //! session death → `error` with NO ping counter (F1/F7), **silent drop →
 //! keepalive-timeout → `error`** (the real F1/F7 mechanism, via a black-hole
-//! relay), dead-channel (3 forward failures) tears down + reconnects without
-//! cancelling the parent (F26), teardown during `connecting` releases the local
-//! port fast and reaches `disconnected` (F24/F31), **user disconnect during a
-//! wedged RTT probe is still fast** (F32), retry from `error` reuses the same
+//! relay), a remote target refusal while the SSH session is alive keeps the
+//! tunnel connected (agent-unreachable, not a dead channel), a local port
+//! conflict parks in `error` immediately even with auto-reconnect on,
+//! teardown during `connecting` releases the local port fast and reaches
+//! `disconnected` (F24/F31), **user disconnect during a wedged RTT probe is
+//! still fast** (F32), retry from `error` reuses the same
 //! supervisor (F23), **rapid connect/disconnect with no double-bind**,
 //! **same-port conflict disconnects the first**, **disconnect while parked in
 //! error**, and **retry hammering the live supervisor never loses a wakeup**
@@ -75,8 +77,9 @@ async fn start_echo_target() -> EchoTarget {
 /// Server-side handler: accept password auth and forward direct-tcpip channels.
 #[derive(Clone)]
 struct TestServerHandler {
-    /// When true, refuse to open forwarded channels (drives the dead-channel
-    /// test: the client's `channel_open_direct_tcpip` errors).
+    /// When true, refuse forwarded channels with `ConnectFailed` — the remote
+    /// target refusing while the SSH session stays healthy. Drives the
+    /// target-refusal test (tunnel must remain connected, no reconnect churn).
     reject_channels: Arc<AtomicBool>,
     /// When true, stall session-channel opens (the client's RTT probe uses
     /// `channel_open_session`) — simulates a WEDGED session where the probe
@@ -494,11 +497,13 @@ async fn session_death_moves_to_error_no_ping_counter() {
 }
 
 #[tokio::test]
-async fn dead_channel_reconnects_without_cancelling_parent() {
+async fn target_refusal_keeps_tunnel_connected() {
     use crate::state::models::ForwardStatus;
 
     let echo = start_echo_target().await;
-    // Start REJECTING forwarded channels so opens fail.
+    // The server refuses forwarded channels with ConnectFailed while the SSH
+    // session itself stays healthy (the remote agent service is down/not on the
+    // port). This must be agent-unreachable, NOT a dead tunnel.
     let ssh = start_ssh_server(StartOpts {
         reject_channels: true,
         ..StartOpts::default()
@@ -506,76 +511,127 @@ async fn dead_channel_reconnects_without_cancelling_parent() {
     .await;
     let local_port = free_port().await;
 
-    // auto_reconnect ON so the dead-channel teardown reconnects (F26).
+    // Auto-reconnect is ON and generous, so any false teardown is visible.
     let state = make_state(true, 10);
-    state.upsert_config(base_config("dead", local_port, ssh.port, echo.port));
-    state.set_password("dead", "pw".into());
+    state.upsert_config(base_config(
+        "target-refused",
+        local_port,
+        ssh.port,
+        echo.port,
+    ));
+    state.set_password("target-refused", "pw".into());
 
-    engine::connect_forward(&state, "dead").await.unwrap();
+    engine::connect_forward(&state, "target-refused")
+        .await
+        .unwrap();
     assert!(
         wait_status(
             &state,
-            "dead",
+            "target-refused",
             ForwardStatus::Connected,
             Duration::from_secs(10)
         )
         .await
     );
-    let parent = state.registry.parent_token("dead").unwrap();
+    let parent = state.registry.parent_token("target-refused").unwrap();
 
-    // Trigger 3 failed forward opens (rejected channels) → dead-channel teardown.
-    for _ in 0..3 {
+    // More than the old 3-failure threshold: each connection opens the local
+    // listener, then the server refuses its direct-tcpip request.
+    for _ in 0..6 {
         if let Ok(c) = TcpStream::connect(("127.0.0.1", local_port)).await {
             let _ = c;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // The tunnel must leave `connected` (teardown), and the parent must NOT be
-    // cancelled (F26: dead-channel is a reconnect, not a permanent kill).
-    let left_connected = {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let s = state.registry.current_status("dead");
-            if s != Some(ForwardStatus::Connected) {
-                break true;
-            }
-            if Instant::now() >= deadline {
-                break false;
-            }
-            // keep poking connections to accrue failures
-            if let Ok(c) = TcpStream::connect(("127.0.0.1", local_port)).await {
-                let _ = c;
-            }
-            tokio::time::sleep(Duration::from_millis(80)).await;
-        }
-    };
-    assert!(
-        left_connected,
-        "3 forward failures should tear the tunnel down"
-    );
+    // Old behavior would enter `error` on the 3rd refusal and reconnect after
+    // the 1s backoff. Poll across that window: the tunnel must stay connected
+    // and never cancel its parent/supervisor.
+    let deadline = Instant::now() + Duration::from_millis(1600);
+    while Instant::now() < deadline {
+        assert_eq!(
+            state.registry.current_status("target-refused"),
+            Some(ForwardStatus::Connected),
+            "a refused remote target must not tear the tunnel down"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
         !parent.is_cancelled(),
-        "dead-channel must NOT cancel the parent (F26)"
+        "target refusal must NOT cancel the parent"
     );
-    assert!(state.registry.contains("dead"), "supervisor still alive");
+    assert!(
+        state.registry.contains("target-refused"),
+        "same supervisor stays alive"
+    );
 
-    // Now allow channels; the auto-reconnect should recover to connected.
-    ssh.reject.store(false, Ordering::SeqCst);
+    engine::disconnect_forward(&state, "target-refused", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn local_port_conflict_parks_error_without_auto_retry() {
+    use crate::state::models::ForwardStatus;
+
+    let echo = start_echo_target().await;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    // Another app/tunnel owns the local port (like Tunnel Pilot alongside).
+    let blocker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_port = blocker.local_addr().unwrap().port();
+
+    // Auto-reconnect ON: a transient error would retry after 1s, but a local
+    // port conflict must park immediately and stay parked.
+    let state = make_state(true, 10);
+    state.upsert_config(base_config(
+        "port-conflict",
+        local_port,
+        ssh.port,
+        echo.port,
+    ));
+    state.set_password("port-conflict", "pw".into());
+
+    engine::connect_forward(&state, "port-conflict")
+        .await
+        .unwrap();
     assert!(
         wait_status(
             &state,
-            "dead",
-            ForwardStatus::Connected,
-            Duration::from_secs(15)
+            "port-conflict",
+            ForwardStatus::Error,
+            Duration::from_secs(5)
         )
         .await,
-        "tunnel should reconnect after the fault clears"
+        "bind conflict should park the tunnel in error"
+    );
+    let rt = state.registry.runtime("port-conflict").expect("runtime");
+    let err = rt.last_error.expect("bind error is surfaced");
+    let addr = format!("127.0.0.1:{local_port}");
+    assert!(
+        err.contains(&addr) && err.contains("already in use"),
+        "error names the occupied port: {err}"
     );
 
-    engine::disconnect_forward(&state, "dead", true)
+    // Stay parked past the auto-reconnect delay — no retry cycle.
+    let deadline = Instant::now() + Duration::from_millis(1600);
+    while Instant::now() < deadline {
+        assert_eq!(
+            state.registry.current_status("port-conflict"),
+            Some(ForwardStatus::Error),
+            "a local port conflict must not auto-retry"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        state.registry.contains("port-conflict"),
+        "parked supervisor stays registered for a manual retry"
+    );
+
+    engine::disconnect_forward(&state, "port-conflict", true)
         .await
         .unwrap();
+    drop(blocker);
     ssh.kill().await;
 }
 

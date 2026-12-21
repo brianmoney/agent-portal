@@ -37,6 +37,14 @@ pub const MAIN_WINDOW: &str = "main";
 /// locked, so every later launch would fail the same way.
 #[cfg(target_os = "windows")]
 fn startup_failure(message: &str) -> ! {
+    // Leave the full diagnostic on disk too, so it can be read after the
+    // message box is dismissed (the process exits right after OK).
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let path = std::path::PathBuf::from(local)
+            .join("com.brianmoney.agentportal")
+            .join("startup-error.log");
+        let _ = std::fs::write(path, message);
+    }
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "user32")]
     extern "system" {
@@ -83,14 +91,37 @@ pub fn show_window(app: &AppHandle) {
                     error = %e,
                     "main window native handle unavailable; WebView2 failed to create the window"
                 );
-                startup_failure(
-                    "Agent Portal could not open its window because its WebView2 profile is in use.\n\n\
-                     Another Agent Portal process is probably still running (for example hidden in the tray, \
-                     or started at login as a development build).\n\n\
-                     Close it from Task Manager — or run this in an elevated terminal:\n\n    \
-                     taskkill /F /IM agent-portal.exe\n\n\
-                     Then launch Agent Portal again.",
+                let detail = crate::logging::ensure_log_buffer()
+                    .snapshot()
+                    .into_iter()
+                    .find(|entry| {
+                        entry.level == crate::state::models::LogLevel::Error
+                            && entry.message.contains("failed to create webview")
+                    })
+                    .map(|entry| entry.message);
+                let detail = detail
+                    .map(|text| format!("\n\nWebView2 detail:\n{text}"))
+                    .unwrap_or_default();
+                let message = format!(
+                    "Agent Portal could not open its window because WebView2 could not use its profile.\
+                     {detail}\n\n\
+                     The built executable may be running at Low integrity (a Low mandatory label on \
+                     the workspace/build folder); a Low-integrity process cannot use the WebView2 \
+                     profile. Fix it in Windows PowerShell from the repo root:\n\n    \
+                     icacls .\\src-tauri\\target\\debug\\agent-portal.exe /setintegritylevel Medium\n    \
+                     icacls . /setintegritylevel \"(OI)(CI)Medium\"\n\n\
+                     Then relaunch. If the label is already Medium, check for a stale \
+                     agent-portal.exe / msedgewebview2.exe using the Agent Portal profile, or a \
+                     corrupt profile: rename %LOCALAPPDATA%\\com.brianmoney.agentportal\\EBWebView \
+                     to EBWebView.backup and launch again (sign-ins will be needed).\n\n\
+                     For a dev run, launch from a non-elevated PowerShell."
                 );
+                // Leave the diagnostic in the app config dir so it can be read
+                // if the message box cannot be copied.
+                if let Ok(dir) = app.path().app_config_dir() {
+                    let _ = std::fs::write(dir.join("startup-error.log"), &message);
+                }
+                startup_failure(&message);
             }
         };
         #[cfg(not(target_os = "windows"))]

@@ -2,10 +2,14 @@
 //! local socket (10s timeout) and pump bytes bidirectionally with counters
 //! (spec 03 §§1,6).
 //!
-//! Dead-CHANNEL teardown signal (F26/F27/F30): on a channel-open timeout or a
-//! copy error the child bumps **its attempt's own** `attempt_fail_count` and,
-//! at `>= 3` consecutive failures, fires **that attempt's** `attempt_fail_notify`
-//! (a WAKE only) — it **never** cancels the parent. A successful open resets the
+//! Dead-CHANNEL teardown signal (F26/F27/F30): on a channel-open timeout, a
+//! transport/protocol error, or a copy error the child bumps **its attempt's
+//! own** `attempt_fail_count` and, at `>= 3` consecutive failures, fires
+//! **that attempt's** `attempt_fail_notify` (a WAKE only) — it **never**
+//! cancels the parent. A refused channel-open (`ChannelOpenFailure`) while the
+//! SSH session is still alive is the remote target refusing the agent service,
+//! not a dead tunnel: it is ignored here so passive health/activity probes
+//! cannot churn a healthy tunnel. A successful open resets the
 //! consecutive-failure counter (matches v1). Both the counter and the notify are
 //! per-attempt, so a straggler from a dropped attempt lands on a dead counter no
 //! live supervisor reads.
@@ -86,6 +90,17 @@ impl Drop for ActiveConnGuard {
     }
 }
 
+/// Whether a `direct-tcpip` open error means the tunnel itself is unhealthy.
+///
+/// A refused channel-open while the SSH session is still alive is the server
+/// reporting that the remote target refused (the agent service is down or not
+/// listening) — that must surface as agent-unreachable, not trigger the
+/// dead-channel reconnect. Only a closed session, a transport/protocol error, or
+/// a channel-open timeout counts toward the 3-failure teardown.
+fn counts_as_tunnel_failure(error: &russh::Error, session_closed: bool) -> bool {
+    session_closed || !matches!(error, russh::Error::ChannelOpenFailure(_))
+}
+
 /// Spawn the per-connection forward task for one accepted local socket.
 ///
 /// `session` is the shared (`Arc`) russh handle owned by the supervisor;
@@ -120,6 +135,19 @@ pub fn spawn_forward_conn(
         let channel = match open {
             Ok(Ok(ch)) => ch,
             Ok(Err(e)) => {
+                if !counts_as_tunnel_failure(&e, session.is_closed()) {
+                    // The SSH session is healthy; the server refused the
+                    // remote target (e.g. the agent service is down). That is
+                    // an agent-unreachable result, not a dead tunnel, so it
+                    // must not feed the 3-strike reconnect loop (passive
+                    // health/activity probes would otherwise churn it).
+                    tracing::debug!(
+                        tunnel = %cfg.id,
+                        error = %e,
+                        "direct-tcpip target refused; tunnel stays up"
+                    );
+                    return;
+                }
                 tracing::warn!(tunnel = %cfg.id, error = %e, "direct-tcpip open failed");
                 fail.record_failure();
                 return;
@@ -190,6 +218,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_channel_refusal_does_not_count_as_tunnel_failure() {
+        for reason in [
+            russh::ChannelOpenFailure::ConnectFailed,
+            russh::ChannelOpenFailure::AdministrativelyProhibited,
+        ] {
+            let err = russh::Error::ChannelOpenFailure(reason);
+            assert!(
+                !counts_as_tunnel_failure(&err, false),
+                "a live session refusing a remote target is agent-unreachable, not a tunnel failure"
+            );
+            assert!(
+                counts_as_tunnel_failure(&err, true),
+                "the same refusal on a closed session still reconnects"
+            );
+        }
+        assert!(
+            counts_as_tunnel_failure(&russh::Error::WrongChannel, false),
+            "a protocol error is a tunnel failure"
+        );
+        assert!(
+            counts_as_tunnel_failure(&russh::Error::HUP, false),
+            "a transport drop is a tunnel failure"
+        );
+    }
 
     #[test]
     fn fail_signal_notifies_only_at_threshold() {

@@ -215,7 +215,7 @@ fn status_for(error: &AppError) -> StatusCode {
         AppError::NotFound(_) => StatusCode::NOT_FOUND,
         AppError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-        AppError::HostKeyMismatch(_) => StatusCode::CONFLICT,
+        AppError::HostKeyMismatch(_) | AppError::PortInUse(_) => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -866,6 +866,10 @@ mod tests {
         assert_eq!(
             status_for(&AppError::Ssh("x".into())),
             StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            status_for(&AppError::PortInUse("127.0.0.1:40576".into())),
+            StatusCode::CONFLICT
         );
     }
     // --- router-level tests: the security rules, end to end in-process ---

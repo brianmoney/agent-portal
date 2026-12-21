@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use tauri::webview::{PageLoadEvent, WebviewBuilder};
+use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
 use crate::error::{AppError, Result};
@@ -44,9 +44,7 @@ fn remember_host(label: &str, parsed: &Url) {
     if is_loopback_host(host) {
         return;
     }
-    let mut guard = allowed_hosts()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = allowed_hosts().lock().unwrap_or_else(|e| e.into_inner());
     let hosts = guard.entry(label.to_string()).or_default();
     if !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
         hosts.push(host.to_string());
@@ -54,9 +52,7 @@ fn remember_host(label: &str, parsed: &Url) {
 }
 
 fn forget_hosts(label: &str) {
-    let mut guard = allowed_hosts()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = allowed_hosts().lock().unwrap_or_else(|e| e.into_inner());
     guard.remove(label);
 }
 
@@ -214,6 +210,31 @@ async fn ensure_listening(parsed: &Url) -> Result<()> {
     )))
 }
 
+/// Ask the user where a canvas download should go. Returns `None` when the
+/// save dialog is cancelled (the download is then prevented, not silently
+/// dropped into Downloads).
+///
+/// Called from WebView2's `DownloadStarting` handler on the main thread, so it
+/// must not use `tauri-plugin-dialog`'s blocking API (that re-posts to the main
+/// thread and waits, which would deadlock). rfd's synchronous dialog runs its
+/// own modal loop directly; this is the same native dialog plugin uses.
+fn choose_download_path(destination: &std::path::Path) -> Option<std::path::PathBuf> {
+    let file_name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("download");
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Save downloaded file")
+        .set_file_name(file_name);
+    if let Some(dir) = destination.parent() {
+        if !dir.as_os_str().is_empty() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog.save_file()
+}
+
 /// Hide every other agent canvas webview while `keep` is the one shown. Kept
 /// webviews stay loaded (no reload) so switching back is instant.
 fn hide_other_canvases(app: &AppHandle, keep: &str) {
@@ -320,6 +341,31 @@ pub async fn canvas_open(
                         );
                     }
                     allowed
+                })
+                .on_download(|_webview, event| match event {
+                    DownloadEvent::Requested { destination, .. } => {
+                        let suggested = destination.clone();
+                        match choose_download_path(&suggested) {
+                            Some(path) => {
+                                tracing::info!(file = %path.display(), "canvas: download destination chosen");
+                                *destination = path;
+                                true
+                            }
+                            None => {
+                                tracing::info!("canvas: download cancelled");
+                                false
+                            }
+                        }
+                    }
+                    DownloadEvent::Finished { path, success, .. } => {
+                        tracing::info!(
+                            path = ?path,
+                            success,
+                            "canvas: download finished"
+                        );
+                        true
+                    }
+                    _ => true,
                 }),
             LogicalPosition::new(x, y),
             LogicalSize::new(width, height),

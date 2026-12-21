@@ -95,8 +95,19 @@ impl<S: tracing::Subscriber> Layer<S> for LogBufferLayer {
         };
         let meta = event.metadata();
 
-        // Only surface our own crate's events (skip noisy third-party logs).
-        if !meta.target().starts_with(CRATE_TARGET_PREFIX) {
+        // Surface our own crate's events plus bootstrap WARN/ERRORs from the
+        // windowing stack (e.g. `tauri_runtime_wry`'s "failed to create
+        // webview"), so the startup-failure dialog can show the actual
+        // WebView2 error instead of only guessing at a locked profile.
+        let target = meta.target();
+        let ours = target.starts_with(CRATE_TARGET_PREFIX);
+        let runtime = target == "tauri_runtime_wry"
+            || target.starts_with("wry::")
+            || target == "tao"
+            || target == "tauri";
+        if !ours
+            && (!runtime || !matches!(*meta.level(), tracing::Level::ERROR | tracing::Level::WARN))
+        {
             return;
         }
 

@@ -8,9 +8,7 @@ use tauri::State;
 
 use crate::error::AppError;
 use crate::ops::agents as ops;
-use crate::state::models::{
-    AgentActivityView, AgentConfig, AgentInput, AgentLaunch,
-};
+use crate::state::models::{AgentActivityView, AgentConfig, AgentInput, AgentLaunch};
 use crate::state::AppState;
 
 /// `list_agents` — all saved agent launcher entries.

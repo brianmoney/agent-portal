@@ -19,8 +19,8 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::ssh::engine;
 use crate::state::models::{
-    AgentActivityStatus, AgentActivityView, AgentConfig, AgentInput, AgentLaunch, AgentStatus,
-    ForwardConfig, ForwardStatus,
+    AgentActivityStatus, AgentActivityView, AgentConfig, AgentInput, AgentKind, AgentLaunch,
+    AgentStatus, ForwardConfig, ForwardStatus,
 };
 use crate::state::AppState;
 
@@ -59,9 +59,8 @@ fn normalize_url(raw: &str) -> Result<String, AppError> {
     };
     if let Some(end) = trimmed.find(|c: char| c.is_whitespace()) {
         let cut = &trimmed[..end];
-        trimmed = cut.trim_end_matches(|c: char| {
-            matches!(c, ',' | '.' | ';' | '"' | '\'' | ')' | ']')
-        });
+        trimmed =
+            cut.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | '"' | '\'' | ')' | ']'));
     }
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_string()
@@ -96,7 +95,8 @@ fn normalize_url(raw: &str) -> Result<String, AppError> {
         "127.0.0.1" | "::1" | "[::1]" => {
             if parsed.port().is_none() {
                 return Err(AppError::InvalidInput(
-                    "loopback agent URL must include its local port, e.g. http://127.0.0.1:43080/".into(),
+                    "loopback agent URL must include its local port, e.g. http://127.0.0.1:43080/"
+                        .into(),
                 ));
             }
         }
@@ -126,7 +126,11 @@ fn normalize_health_path(raw: &str) -> Result<String, AppError> {
             "health path must start with '/', e.g. /".into(),
         ));
     }
-    if path.len() > 200 || path.chars().any(|c| c.is_whitespace() || c == '?' || c == '#') {
+    if path.len() > 200
+        || path
+            .chars()
+            .any(|c| c.is_whitespace() || c == '?' || c == '#')
+    {
         return Err(AppError::InvalidInput(
             "health path must be a path only (no spaces, query or fragment)".into(),
         ));
@@ -166,7 +170,10 @@ fn check_forward_listener(
     let forward = state
         .get_config(id)
         .ok_or_else(|| AppError::NotFound(format!("forward {id}")))?;
-    if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")) {
+    if !matches!(
+        parsed.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    ) {
         return Err(AppError::InvalidInput(format!(
             "a forward-backed agent must use that forward's loopback listener, e.g. http://127.0.0.1:{}/ — leave the tunnel forward unset for a direct tailnet-host URL",
             forward.local_port
@@ -201,8 +208,8 @@ fn validate_input(
         )));
     }
     let url = normalize_url(&input.url)?;
-    let parsed = Url::parse(&url)
-        .map_err(|e| AppError::InvalidInput(format!("invalid agent URL: {e}")))?;
+    let parsed =
+        Url::parse(&url).map_err(|e| AppError::InvalidInput(format!("invalid agent URL: {e}")))?;
     let health_path = normalize_health_path(&input.health_path)?;
     check_forward_listener(state, &parsed, input.forward_id.as_deref())?;
 
@@ -248,7 +255,10 @@ fn config_from_input(id: String, input: AgentInput) -> AgentConfig {
 // --- CRUD ---
 
 /// Append a new agent and persist it (fresh uuid v4).
-pub async fn create(state: &std::sync::Arc<AppState>, input: AgentInput) -> Result<AgentConfig, AppError> {
+pub async fn create(
+    state: &std::sync::Arc<AppState>,
+    input: AgentInput,
+) -> Result<AgentConfig, AppError> {
     let _guard = state.lock_agents().await;
     let input = validate_input(state, input, None)?;
     let config = config_from_input(Uuid::new_v4().to_string(), input);
@@ -476,6 +486,99 @@ async fn probe_with(
     }
 }
 
+/// Kind-aware refinement of a reachable agent's activity (sidebar dot):
+/// asks the agent's own server whether any session is running right now
+/// (`working`) or a permission/form/question is pending (`waiting`). Any
+/// failure — unsupported kind, auth, unexpected shape — returns `fallback`
+/// unchanged. Only OpenCode exposes a cookie-less passive surface today
+/// (`GET /api/session/active` + `/api/permission/request` + `/api/form`,
+/// all verified against opencode 2.3.2, `{"data":…}` envelope); DSH binds
+/// every route to its launch-token cookie, so it stays reachability-only
+/// until a signed-in probe is possible without storing a secret.
+async fn refine_status(
+    base: &Url,
+    kind: AgentKind,
+    fallback: AgentActivityStatus,
+) -> AgentActivityStatus {
+    if kind != AgentKind::Opencode {
+        return fallback;
+    }
+    let client = match reqwest::Client::builder()
+        .timeout(ACTIVITY_PROBE_TIMEOUT)
+        .connect_timeout(ACTIVITY_PROBE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return fallback,
+    };
+
+    // Any running session beats a pending prompt: the agent is making
+    // progress, so "working" is the truthful dot even while it also waits.
+    let active = opencode_active_count(&client, base).await;
+    let pending = opencode_pending_count(&client, base).await;
+    if active.unwrap_or(0) > 0 {
+        return AgentActivityStatus::Working;
+    }
+    if pending.unwrap_or(0) > 0 {
+        return AgentActivityStatus::Waiting;
+    }
+    fallback
+}
+
+/// Reduce an OpenCode status body to a count: the `{"data":…}` envelope
+/// (2.3.2: `/api/session/active` is an object map keyed by session id,
+/// `/api/permission/request` + `/api/form` are arrays). Missing envelope
+/// or a non-container `data` is `None` so the caller keeps the reachable
+/// fallback instead of guessing.
+fn status_count(value: &serde_json::Value) -> Option<usize> {
+    let data = value.get("data")?;
+    if let Some(map) = data.as_object() {
+        return Some(map.len());
+    }
+    if let Some(list) = data.as_array() {
+        return Some(list.len());
+    }
+    None
+}
+
+/// GET one OpenCode status path and reduce its `{"data":…}` body via
+/// [`status_count`]. `None` on any transport/auth/shape failure.
+async fn opencode_status_count(client: &reqwest::Client, base: &Url, path: &str) -> Option<usize> {
+    let mut url = base.clone();
+    url.set_path(path);
+    url.set_query(None);
+    url.set_fragment(None);
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    // reqwest is built without the `json` feature (rustls only), so parse
+    // the body text ourselves.
+    let text = resp.text().await.ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    status_count(&value)
+}
+
+/// Running sessions right now (`GET /api/session/active`; sessions missing
+/// from the map are idle). `None` keeps the reachable fallback.
+async fn opencode_active_count(client: &reqwest::Client, base: &Url) -> Option<usize> {
+    opencode_status_count(client, base, "/api/session/active").await
+}
+
+/// Total pending prompts across OpenCode's permission-request and form
+/// lists. `None` when neither list reads back.
+async fn opencode_pending_count(client: &reqwest::Client, base: &Url) -> Option<usize> {
+    let pending = opencode_status_count(client, base, "/api/permission/request").await;
+    let forms = opencode_status_count(client, base, "/api/form").await;
+    match (pending, forms) {
+        (Some(a), Some(b)) => Some(a + b),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 /// Passive sidebar activity for every saved agent (PLAN.md §4.3): probes
 /// connected-forward and direct agents concurrently with a short timeout, and
 /// never connects/disconnects a tunnel or persists anything. Any HTTP answer
@@ -568,10 +671,11 @@ pub async fn activity(state: &std::sync::Arc<AppState>) -> Vec<AgentActivityView
             }
         };
         let agent_id = agent.id.clone();
+        let kind = agent.kind;
         probes.spawn(async move {
             let (status, http_status, error) =
                 probe_with(&base, &health_path, ACTIVITY_PROBE_TIMEOUT).await;
-            let status = match status {
+            let mut status = match status {
                 AgentStatus::Ready => AgentActivityStatus::Ready,
                 // 401/403: reachable but the cookie-less probe cannot tell
                 // whether the webview session is signed in; the frontend shows
@@ -579,6 +683,13 @@ pub async fn activity(state: &std::sync::Arc<AppState>) -> Vec<AgentActivityView
                 AgentStatus::NeedsSignIn => AgentActivityStatus::NeedsSignIn,
                 AgentStatus::Unreachable => AgentActivityStatus::Unreachable,
             };
+            // Kind-aware refinement: only a reachable agent can be working or
+            // waiting, and a failed refinement read keeps `ready` (never the
+            // reverse), so a status-endpoint hiccup cannot flip a healthy
+            // agent red/yellow here — the webview session stays authoritative.
+            if matches!(status, AgentActivityStatus::Ready) {
+                status = refine_status(&base, kind, status).await;
+            }
             (
                 index,
                 AgentActivityView {
@@ -706,5 +817,21 @@ mod tests {
         assert_eq!(normalize_health_path(" /health ").expect("trim"), "/health");
         assert!(normalize_health_path("health").is_err());
         assert!(normalize_health_path("/health?x=1").is_err());
+    }
+
+    #[test]
+    fn opencode_status_counts_envelope_shapes() {
+        let active: serde_json::Value = serde_json::json!({"data": {"ses_a": {}, "ses_b": {}}});
+        assert_eq!(status_count(&active), Some(2));
+        let empty_active: serde_json::Value = serde_json::json!({"data": {}});
+        assert_eq!(status_count(&empty_active), Some(0));
+        let pending: serde_json::Value = serde_json::json!({"data": [{}]});
+        assert_eq!(status_count(&pending), Some(1));
+        let no_envelope: serde_json::Value = serde_json::json!({"unrelated": true});
+        assert_eq!(status_count(&no_envelope), None);
+        let wrong_type: serde_json::Value = serde_json::json!({"data": 3});
+        assert_eq!(status_count(&wrong_type), None);
+        let bare_array: serde_json::Value = serde_json::json!([{}, {}]);
+        assert_eq!(status_count(&bare_array), None);
     }
 }

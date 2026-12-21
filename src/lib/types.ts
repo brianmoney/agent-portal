@@ -168,9 +168,19 @@ export interface AgentLaunch {
   error: string | null;
 }
 
-/** Passive sidebar activity: no tunnel connect, just a short health probe. */
+/**
+ * Passive sidebar activity: no tunnel connect, just a short health probe.
+ * `working` / `waiting` are kind-aware refinements (OpenCode session status)
+ * that only refine a reachable agent.
+ */
 export type AgentActivityStatus =
-  "ready" | "needsSignIn" | "unreachable" | "tunnelDown" | "connecting";
+  | "ready"
+  | "needsSignIn"
+  | "unreachable"
+  | "tunnelDown"
+  | "connecting"
+  | "working"
+  | "waiting";
 
 export interface AgentActivityView {
   agentId: string;
@@ -337,6 +347,7 @@ export interface CliShimStatus {
 export type AppErrorKind =
   | "ssh"
   | "connection"
+  | "portInUse"
   | "notFound"
   | "invalidInput"
   | "config"

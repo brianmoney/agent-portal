@@ -80,7 +80,9 @@ export const readyAgents = writable<Record<string, boolean>>(readReadyAgents());
 export const agentLaunchState = writable<Record<string, AgentLaunchState>>({});
 export const agentActivity = writable<Record<string, AgentActivityView>>({});
 export const activeAgentId = writable<string | null>(null);
-export const launchingAgentId = writable<string | null>(null);
+/** Per-agent launch guard: each agent runs independently, but a repeat click
+ * on the SAME agent while it launches is dropped (no duplicate prepare). */
+export const launchingAgentIds = writable<Record<string, boolean>>({});
 export const loadedAgentIds = writable<Record<string, boolean>>({});
 export const agentLinkBarOpen = writable(false);
 export const canvasError = writable("");
@@ -202,6 +204,12 @@ export function agentDot(
     return { tone: "green", label: "Ready", pulse: false };
   }
   switch (act?.status) {
+    // Kind-aware refinement (OpenCode): a running session beats a pending
+    // prompt, and both outrank the plain reachable green.
+    case "working":
+      return { tone: "green", label: "Working…", pulse: true };
+    case "waiting":
+      return { tone: "yellow", label: "Waiting for you", pulse: false };
     case "ready":
       return { tone: "green", label: "Reachable", pulse: false };
     case "needsSignIn":
@@ -272,13 +280,35 @@ async function openCanvasFor(
   }
 }
 
+/**
+ * Show an already-open canvas for `agent` without touching its tunnel or
+ * page: `prepare_agent` is deliberately skipped (a re-prepare would re-probe
+ * and, for a forward-backed agent, could toggle the tunnel), and `canvas_open`
+ * on an existing webview is show-and-reposition only. Falls back to
+ * `runAgent` when the webview was never created or is gone (closed, deleted,
+ * or after a window reload / view teardown) — then the full prepare + load
+ * path runs. A `pairingUrl` forces the full path so the link is loaded.
+ */
+export async function switchToLoadedAgent(
+  agent: AgentConfig,
+  pairingUrl: string | null = null,
+): Promise<void> {
+  if (get(loadedAgentIds)[agent.id] === true && !pairingUrl) {
+    const ok = await openCanvasFor(agent.id, agent.url, agent.url, null);
+    if (ok) return;
+    // Bounds missing or the show failed: fall through to the full launch,
+    // which re-prepares (recreating the webview if it is gone).
+  }
+  await runAgent(agent, "canvas", pairingUrl);
+}
+
 export async function runAgent(
   agent: AgentConfig,
   target: "canvas" | "browser" = "canvas",
   pairingUrl: string | null = null,
 ): Promise<void> {
-  if (get(launchingAgentId) !== null) return;
-  launchingAgentId.set(agent.id);
+  if (get(launchingAgentIds)[agent.id]) return;
+  launchingAgentIds.update((m) => ({ ...m, [agent.id]: true }));
   canvasError.set("");
   setLaunch(agent.id, { phase: "preparing" });
   try {
@@ -310,7 +340,11 @@ export async function runAgent(
   } catch (e) {
     setLaunch(agent.id, { phase: "unreachable", error: message(e) });
   } finally {
-    launchingAgentId.set(null);
+    launchingAgentIds.update((m) => {
+      const next = { ...m };
+      delete next[agent.id];
+      return next;
+    });
     void refreshAgentActivity();
   }
 }
@@ -385,11 +419,17 @@ export async function closeActiveCanvas(): Promise<void> {
   }
 }
 
-/** Teardown for the Agents view unmount: close every canvas and reset the
- * active-canvas state (loaded agents will be created fresh next time). */
+/**
+ * Teardown for the Agents view unmount: HIDE every canvas instead of
+ * destroying it. The native webviews are siblings of the webview DOM, so an
+ * unmount would otherwise leave them floating over the next view (canvas over
+ * Connections); hiding keeps them loaded in the background, so coming back to
+ * Agents / switching agents is instant with page state and sign-in intact.
+ * `loadedAgentIds` deliberately survives the unmount so the switch fast-path
+ * can show (not reload) the webview.
+ */
 export function teardownAgentCanvases(): void {
-  if (canvasHost) void canvasHost.closeAll().catch(() => {});
-  loadedAgentIds.set({});
+  if (canvasHost) void canvasHost.hideAll().catch(() => {});
   activeAgentId.set(null);
   agentLinkBarOpen.set(false);
 }
@@ -433,4 +473,26 @@ export function showAgentList(): void {
   if (canvasHost) void canvasHost.hideAll().catch(() => {});
   activeAgentId.set(null);
   agentLinkBarOpen.set(false);
+}
+
+/**
+ * Hide any visible agent canvas so a dialog opened over the Agents view is
+ * actually visible. Native child webviews sit above the portal DOM (sibling
+ * webviews), so a modal rendered in the main webview would otherwise sit
+ * *under* the canvas and look dead. The webviews stay loaded (no reload);
+ * closing the dialog re-shows the active one. No-op when nothing is open.
+ */
+export function hideCanvasesForDialog(): void {
+  if (!canvasHost) return;
+  if (get(activeAgentId)) void canvasHost.hideAll().catch(() => {});
+}
+
+/** Re-show the active agent's canvas after its edit dialog closed. */
+export function reshowActiveCanvas(): void {
+  const id = get(activeAgentId);
+  if (!canvasHost || !id) return;
+  const b = get(canvasBounds);
+  if (!b) return;
+  if (get(loadedAgentIds)[id] !== true) return;
+  void canvasHost.open(id, get(agentCanvasUrl), b).catch(() => {});
 }

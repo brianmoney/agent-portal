@@ -34,11 +34,14 @@
     agentLinkBarOpen,
     agentCanvasUrl,
     canvasError,
-    launchingAgentId,
+    launchingAgentIds,
     pendingAgentOpen,
     setCanvasBounds,
     setCanvasUrl,
     runAgent,
+    switchToLoadedAgent,
+    hideCanvasesForDialog,
+    reshowActiveCanvas,
     handleAgentSaved,
     reloadActiveCanvas,
     teardownAgentCanvases,
@@ -78,15 +81,21 @@
     }
   });
 
-  // The left rail's Agents + button requests the New agent dialog.
+  // The left rail's Agents + button requests the New agent dialog. The
+  // request is a nonce payload (not a boolean): it survives the view being
+  // unmounted while another view is active, so "+" works from any view.
   $effect(() => {
     if ($agentAddRequested) {
+      agentAddRequested.set(null);
+      hideCanvasesForDialog();
       form = { mode: "add" };
-      agentAddRequested.set(false);
     }
   });
 
-  // The left rail's agent "…" button requests the Edit agent dialog.
+  // The left rail's agent "…" button requests the Edit agent dialog. The
+  // native canvas webview sits above this DOM, so hide it first — otherwise
+  // the dialog opens "under" the canvas and looks dead. It stays loaded and
+  // re-shows when the dialog closes.
   $effect(() => {
     const req = $agentEditRequest;
     if (!req) return;
@@ -94,7 +103,10 @@
     void (async () => {
       await tick();
       const agent = findAgent(req.agentId);
-      if (agent) form = { mode: "edit", agent };
+      if (agent) {
+        hideCanvasesForDialog();
+        form = { mode: "edit", agent };
+      }
     })();
   });
 
@@ -120,6 +132,8 @@
   }
 
   // The left rail's agent row asks this view to open/switch that agent.
+  // Loaded canvases switch instantly (show only); a fresh agent goes through
+  // the full prepare + load path inside `switchToLoadedAgent`.
   $effect(() => {
     const req = $pendingAgentOpen;
     if (!req) return;
@@ -129,7 +143,7 @@
       const agent = findAgent(req.agentId);
       if (!agent) return;
       if (get(activeAgentId) === agent.id) return;
-      await runAgent(agent, "canvas");
+      await switchToLoadedAgent(agent);
     })();
   });
 
@@ -163,8 +177,20 @@
   }
 
   function onAgentSaved(agent: AgentConfig, pairingUrl: string | null): void {
+    // Clear the form before handling the save: `handleAgentSaved` may launch
+    // the canvas (pairing link), and an open dialog would stay over it.
     form = null;
     handleAgentSaved(agent, pairingUrl);
+    // No-pairing save: the dialog was covering the canvas (which was hidden
+    // for it); put it back. The pairing path launches through
+    // `openCanvasFor`, which re-shows it.
+    if (!pairingUrl) reshowActiveCanvas();
+  }
+
+  /** Close the add/edit dialog and put the (hidden) canvas back on top. */
+  function closeForm(): void {
+    form = null;
+    reshowActiveCanvas();
   }
 
   async function confirmDelete(): Promise<void> {
@@ -261,7 +287,10 @@
         <Button
           variant="primary"
           iconLeft="plus"
-          onclick={() => (form = { mode: "add" })}
+          onclick={() => {
+            hideCanvasesForDialog();
+            form = { mode: "add" };
+          }}
         >
           Add your first agent
         </Button>
@@ -301,7 +330,7 @@
               <div class="cards">
                 {#each section.agents as agent (agent.id)}
                   {@const st = $agentLaunchState[agent.id]}
-                  {@const busy = $launchingAgentId === agent.id}
+                  {@const busy = $launchingAgentIds[agent.id] === true}
                   <article class="card" data-agent-id={agent.id}>
                     <header class="card-head">
                       <h2 class="card-name">{agent.name}</h2>
@@ -377,7 +406,10 @@
                         iconOnly="pencil"
                         ariaLabel={`Edit ${agent.name}`}
                         title="Edit agent"
-                        onclick={() => (form = { mode: "edit", agent })}
+                        onclick={() => {
+                          hideCanvasesForDialog();
+                          form = { mode: "edit", agent };
+                        }}
                       />
                       <Button
                         variant="ghost"
@@ -407,7 +439,7 @@
     forwards={$forwards}
     groups={$groups}
     onSaved={onAgentSaved}
-    onClose={() => (form = null)}
+    onClose={closeForm}
   />
 {/if}
 

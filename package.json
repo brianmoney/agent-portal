@@ -1,6 +1,6 @@
 {
   "name": "agent-portal",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Agent Portal: desktop launcher and web canvas for localhost-bound AI agents, built on Tunnel Pilot (Tauri v2 + Svelte)",
   "type": "module",
   "private": true,

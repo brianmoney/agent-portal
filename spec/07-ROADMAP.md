@@ -53,17 +53,19 @@ commands), replicating v1's connect sequence and cleanup.
 - `ssh/client.rs`: russh `Handler`, connect (15s timeout), auth password/identity (30s
   timeout, **identity precedence**), `keepalive_interval`/`keepalive_max` config.
 - `ssh/forward.rs`: local accept loop, `direct-tcpip` channel (10s), bidirectional counting
-  copy; on 3 consecutive forward failures increment the **per-attempt** `attempt_fail_count`
-  and fire the **per-attempt** `attempt_fail_notify` WAKE (**never the parent**); supervisor
-  re-checks authoritative per-attempt `attempt_fail_count >= 3` (F27b) → same reconnect path as
-  a session drop (F26).
+  copy; on 3 consecutive forward failures (channel-open timeout or transport/protocol/copy
+  error — **not** a `ConnectFailed`/`ChannelOpenFailure` target refusal on a live session)
+  increment the **per-attempt** `attempt_fail_count` and fire the **per-attempt**
+  `attempt_fail_notify` WAKE (**never the parent**); supervisor re-checks authoritative
+  per-attempt `attempt_fail_count >= 3` (F27b) → same reconnect path as a session drop (F26).
 - `ssh/engine.rs`: single **long-lived supervisor** owning the session in-task (NO stored
   session handle, F21); **cancellation-aware bind→connect→auth** via
   `attempt_cancel.run_until_cancelled(...)` so teardown during `connecting` releases the port
   fast (F24); the **5×500ms `EADDRINUSE` bind-retry subsumes v1's 15×200ms port-release wait**
-  (F25); per-attempt reset — fresh `attempt_cancel` + fresh `attempt_fail_notify` + fresh
-  `attempt_fail_count` (F27a/F30); conflict handling (same-port + already-connected);
-  session-future completion = connection-lost (F7).
+  and a remaining conflict **parks immediately in `error` with `PortInUse` naming the port**
+  (no auto-retry) (F25); per-attempt reset — fresh `attempt_cancel` + fresh
+  `attempt_fail_notify` + fresh `attempt_fail_count` (F27a/F30); conflict handling
+  (same-port + already-connected); session-future completion = connection-lost (F7).
 - **Status protocol (F23/F28):** single **guarded** writer `set_status(id,new)` under the
   registry lock that **enforces the transition table (no-ops illegal transitions, e.g. drops
   `disconnecting→error`)**; supervisor writes connecting/connected/error, command handler
@@ -83,8 +85,12 @@ commands), replicating v1's connect sequence and cleanup.
 - [ ] Traffic forwards end to end.
 - [ ] Killing sshd / cutting the network ends the russh session future → tunnel goes `error`
       (F1/F7) — verified with NO app-level ping counter.
-- [ ] Dead-channel (3 forward failures) tears down + reconnects when `autoReconnect=on`; never
-      cancels the parent (F26).
+- [ ] Dead-channel (3 forward failures: timeout / transport error / closed session) tears
+      down + reconnects when `autoReconnect=on`; never cancels the parent (F26). A remote
+      target refusal while the SSH session is alive is agent-unreachable and leaves the
+      tunnel connected.
+- [ ] A local bind conflict retries 5×500ms then parks immediately in `error` naming the
+      occupied `addr:port`, even with `autoReconnect=on` (F25).
 - [ ] No stale `Notify` permit crosses an attempt boundary; a healthy reconnected session is
       never falsely torn down; forward-fail notify is a wake gated on the per-attempt
       `attempt_fail_count>=3` (F27a/b).

@@ -328,6 +328,11 @@ pub struct AgentLaunch {
 /// any HTTP answer (including 401/403, which means "reachable, may need
 /// sign-in") is `ready`; a network failure/5xx is `unreachable`; an
 /// unconnected forward is `tunnelDown`; `connecting` while it dials.
+///
+/// `working` / `waiting` are kind-aware refinements for agents whose server
+/// exposes a passive status surface (today: OpenCode's `GET /api/session/active`
+/// + permission/form lists). They only ever *refine* a reachable agent — a
+/// failed status read falls back to `ready`, never the other way round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentActivityStatus {
@@ -336,6 +341,10 @@ pub enum AgentActivityStatus {
     Unreachable,
     TunnelDown,
     Connecting,
+    /// At least one session is actively running (kind-aware probe).
+    Working,
+    /// Idle, but a permission/form/question is waiting for the user.
+    Waiting,
 }
 
 /// One agent's passive activity sample (`get_agent_activity`). `error` is set

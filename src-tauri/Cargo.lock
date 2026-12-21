@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "agent-portal"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "anyhow",
  "argon2 0.5.3",
@@ -72,6 +72,7 @@ dependencies = [
  "mac-notification-sys",
  "objc2",
  "reqwest",
+ "rfd",
  "rpassword",
  "russh",
  "serde",

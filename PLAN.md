@@ -584,3 +584,270 @@ Findings that changed the plan:
   splits off the base URL to save and opens the one-time link once in the canvas
   ("Add & open" / "Save & open"). The link is held in memory only, never saved,
   and the canvas bar shows the saved base URL afterwards.
+
+### Forward churn fix: target refusal vs. tunnel failure + port conflicts (2026-12-21)
+
+Feedback: a tunnel-backed agent's tunnel appeared and then repeatedly failed.
+Root cause: the remote KF agent services on `aspereo-gpu` were not listening on
+`127.0.0.1:40576` / `:40571` (those ports were dead), so every direct-tcpip
+open was refused. `forward.rs` counted that as a dead-channel failure; 3 probes
+(including the 5s activity poll) tore the healthy SSH tunnel down and reconnected
+in a loop. Separately, `KF TikTok Marketing`'s local `:40576` was already owned
+by the installed upstream Tunnel Pilot, so Agent Portal's bind failed and retried
+three times per agent click.
+
+- **Remote target refusal no longer kills the tunnel.** `ssh/forward.rs`
+  (`counts_as_tunnel_failure`) ignores any `russh::Error::ChannelOpenFailure`
+  while the SSH session is still open. Only a closed session, a transport/protocol
+  error, or a channel-open timeout feeds `ForwardFailSignal`; a refused remote
+  target surfaces as agent-unreachable and passive probes cannot churn the tunnel.
+- **Local bind conflicts park immediately.** `error.rs` gains
+  `AppError::PortInUse`; `ssh/engine.rs`'s `bind_local` returns it after the
+  5×500ms `EADDRINUSE` window, naming the occupied `addr:port`, and the supervisor
+  treats it as fatal (no auto-reconnect retries) so it parks in `error` until a
+  manual retry. CLI maps it to `EXIT_OPERATION_FAILED`; web maps it to `409`;
+  the TS `AppErrorKind` / transport allowlist include `portInUse`.
+- **Tests:** forward unit test pins target-refusal classification; integration
+  tests now cover a refused target keeping the tunnel connected (more than 3
+  failures, no status leave from `connected`) and a bind conflict parking in
+  `error` for longer than the auto-reconnect delay. `dead_channel_reconnects_*`
+  was replaced because its old `ConnectFailed` premise is now intentionally
+  agent-unreachable.
+- **Still external:** start the KF admin agent services on `aspereo-gpu` at the
+  configured ports (or update the agent URLs/forwards), and stop upstream Tunnel
+  Pilot's conflicting KF forwards while Agent Portal uses those ports.
+- **Verification:** `cargo check --tests` and
+  `cargo check --no-default-features --features server --tests` green;
+  `pnpm check`, `pnpm lint`, `pnpm test` (262) green. `cargo test` still exits
+  `0xc0000139` (STATUS_ENTRYPOINT_NOT_FOUND) before running tests on this
+  machine, so the new Rust tests compile but could not execute here.
+
+### Canvas file dialogs: Save As + elevated WebView2 159 (2026-12-21)
+
+Feedback: downloading a DSH session went straight to Downloads (no Save As), and
+the composer `+` → add-file picker did not open at all.
+
+- **Download Save As (app fix).** The canvas child webview now attaches
+  `WebviewBuilder::on_download`: on `Requested` it opens a native Save As dialog
+  with the suggested filename and starts in the WebView's default download
+  folder, then sets the chosen path; cancelling the dialog prevents the download
+  instead of silently writing to Downloads. It logs the chosen path and the
+  finished state. The dialog uses `rfd::FileDialog` synchronously because this
+  callback runs on WebView2's main thread — `tauri-plugin-dialog`'s blocking API
+  re-posts to the main thread and would deadlock. `rfd` is a direct, optional,
+  per-target dependency enabled by `gui` (common-controls-v6 on Windows, GTK on
+  Linux, native on macOS), so the headless server build is unchanged.
+- **Add-file picker blocked by an upstream WebView2 regression (not app code).**
+  The app was launched from an **elevated** PowerShell (process integrity level
+  High; the whole pnpm/cargo/agent-portal chain is elevated) on WebView2 Runtime
+  **159.0.4402.72**. WebView2 159 has an upstream regression
+  ([WebView2Feedback #5848](https://github.com/MicrosoftEdge/WebView2Feedback/issues/5848)):
+  when the host process is elevated, `<input type="file">` file pickers (and the
+  built-in Save Image/Link dialogs) do not open; non-elevated hosts work, and
+  158.0.4370.61 worked elevated. DSH's `+` menu's File action calls its hidden
+  file input, so the picker is suppressed by WebView2. The same regression
+  explains why the old built-in download Save As was unavailable under elevation.
+  Workaround: close Agent Portal and start it from a **normal, non-elevated**
+  terminal (`pnpm tauri dev` from a PowerShell whose process is not run as
+  Administrator; `cargo-env.ps1` works there too). This is not an app-side
+  permission/DSH issue.
+- **Launch error: Low integrity label on the workspace/executable (not profile/corruption).**
+  The startup failure (`HRESULT(0x800700AA) The requested resource is in use.`)
+  persisted with no stale process, no profile file holder (Restart Manager checked
+  all 908 profile files), and even with a fresh profile. Token inspection of a
+  launched app showed integrity `S-1-16-4096` (Low) while the shell was
+  `S-1-16-8192` (Medium); the process therefore could not write
+  `%APPDATA%\com.brianmoney.agentportal` (Access Denied) or use the WebView2
+  profile. The cause was the DSH workspace's **Low Mandatory Label** inherited
+  from `C:\Users\brian\AI-Projects` onto `agent-portal`, `src-tauri\target`,
+  `target\debug` and the built executable; Windows launches a Low-labeled exe at
+  Low integrity. `icacls` on the repo/build paths confirmed
+  `Mandatory Label\Low Mandatory Level` with the `S-1-4-*` sandbox grant and
+  Everyone delete-deny. Fix: set explicit Medium labels on
+  `C:\Users\brian\AI-Projects\agent-portal`,
+  `src-tauri\target`, `src-tauri\target\debug` with `(OI)(CI)Medium`, and the
+  exe with `Medium`. After that a fresh build inherits Medium, the launched
+  process is `S-1-16-8192`, and WebView2 creates the window. The original
+  profile was restored (`EBWebView.backup-20261221-launch-repair` renamed back
+  to `EBWebView`) and verified working at Medium integrity; a fresh profile
+  created during testing is saved as `EBWebView.fresh-20261221-1233` and can be
+  deleted. The profile/corruption hypothesis was wrong; the dialog and
+  `startup-error.log` now report the real WebView2 detail and include the
+  integrity-label fix commands.
+- **Verification:** `cargo check --tests` and
+  `cargo check --no-default-features --features server --tests` green;
+  `cargo build --no-default-features --features gui` rebuilt the exe with a
+  Medium label; launch log shows `main window show attempted … visible_after=true`
+  and a live `agent-portal.exe` with WebView2 children. Interactive Save As and
+  add-file dialog test is next; the app was left running.
+
+### Second agent click swallowed by the global launch guard (2026-12-21)
+
+Feedback: with both KF agents red (unreachable), clicking **KF TikTok
+Marketing** enabled its tunnel and loaded; clicking **KF Admin UI**
+immediately after did nothing — its tunnel stayed down until the owner
+enabled it manually in Connections and clicked again.
+
+Root cause is two-layered:
+
+1. **Frontend (the swallowed click).** `runAgent` had a single global
+   `launchingAgentId` guard (`if (get(launchingAgentId) !== null) return;`),
+   so every click while ANY agent was preparing — the TikTok tunnel was
+   still connecting and its probe still pending — was silently dropped,
+   including the KF Admin UI click. By the time the user clicked again,
+   the guard had cleared and the launch proceeded. The guard is now
+   per-agent (`launchingAgentIds: Record<string, boolean>`): a repeat
+   click on the *same* agent is still dropped, another agent starts
+   immediately (the backend `prepare_agent` calls are independent, and
+   `connect_forward` is safe concurrently — distinct ports, and
+   same-port races resolve via `try_begin_start`).
+2. **Config (why the manual tunnel was needed at all).** The saved
+   `KF Admin UI` agent had `forwardId: null` with URL
+   `http://127.0.0.1:40560/` (direct URL), while a `KF Admin UI` forward
+   (127.0.0.1:40560 → remote 127.0.0.1:40560) exists in Connections. A
+   direct agent never enables any tunnel, so even a successful first
+   click would have probed a dead loopback port. Fix in the app: Edit
+   the agent and pick the **KF Admin UI** tunnel forward (the URL
+   auto-fills to `http://127.0.0.1:40560/`); do not rely on a manually
+   started Connections tunnel. The TikTok agent (forward-backed,
+   :40576) is why *its* click worked end-to-end.
+
+- **Verification:** `agentWorkspace.test.ts` (new) pins both behaviors —
+  a second agent launches while the first is still preparing, and a
+  repeat click on the same agent drops. `pnpm check`, `pnpm lint`,
+  `pnpm test` (264) green. Interactive re-test next: with both tunnels
+  down, click KF TikTok Marketing, then immediately KF Admin UI — both
+  tunnels should come up and the Admin UI canvas should load (after its
+  forward is linked).
+
+### Canvas switching reload + rail edit/add under the canvas (2026-12-21)
+
+Feedback: switching between agents still fully refreshed the page; the
+left-rail `...` (quick edit) did not load, and `+` worked only while
+already on the Agents page.
+
+Root causes and fixes (frontend only):
+
+- **Switch re-prepared every time.** `runAgent` always ran `prepare_agent`
+  (tunnel wait/retry + HTTP probe) before showing the canvas, and the
+  previous agents persisted its look-to-feel backwards through
+  `runAgent`. New `switchToLoadedAgent` in `agentWorkspace.ts`: when the
+  agent already has a loaded canvas, it only calls `canvas_open` (show +
+  reposition, no navigate) — `prepare_agent` is skipped, so no tunnel
+  toggle and no page reload. First open (and a pairing-link save) still
+  go through the full `runAgent` prepare + load path. Both the left rail
+  (`App.svelte`, already on Agents) and `AgentsView`'s `pendingAgentOpen`
+  effect use it.
+- **Leaving the Agents view destroyed every canvas.** `{#key}` in
+  `App.svelte` unmounts `AgentsView` on any view switch, and its
+  `onDestroy` called `teardownAgentCanvases` → `canvas_close_all`,
+  destroying every webview (and forgetting all `loadedAgentIds`). It now
+  **hides** instead of closing: the webviews stay loaded in the background
+  (so they don't float over Connections), `loadedAgentIds` survives the
+  unmount, and returning / switching agents is show-only.
+- **`...` / `+` opened a dialog under the native canvas.** Native child
+  webviews are siblings *above* the portal DOM, so a `Dialog` rendered in
+  the main webview sits underneath a visible canvas and looks dead. The
+  add/edit effects and the card/empty-state edit buttons in `AgentsView`
+  now call `hideCanvasesForDialog()` before setting the form, and
+  `closeForm` / a no-pairing save re-show the active canvas
+  (`reshowActiveCanvas`) — the webview stays loaded throughout, so the
+  page state and sign-in survive editing. (Overlaying a modal *over* a
+  native webview is not possible on Windows; hiding the canvas while its
+  dialog is open is the workable equivalent of the requested "go to the
+  Agents page and open settings".)
+- **`+` from another view was dropped.** `agentAddRequested` was a
+  boolean cleared by the view's effect; clicking `+` from Connections set
+  it, `App.svelte` switched to Agents, but the effect ran and cleared it
+  on the *pre-switch* mount (or the flag was consumed before the view
+  mounted), so the dialog never opened. It is now a nonce payload
+  (`{ nonce } | null`), consumed once by the mounted view — like
+  `agentEditRequest` already was.
+- **Verification:** `agentWorkspace.test.ts` pins the loaded-switch
+  fast path (no `prepareAgent`, no navigate), the fresh-agent fallback,
+  and the pairing-link forced launch. `pnpm check`, `pnpm lint`,
+  `pnpm test` (267), `pnpm build` green.
+
+### Release prep: new logo, v2.6.0, fork updater key (2026-12-21)
+
+Prepared the first signed fork release (not yet tagged/committed):
+
+- **Logo:** the owner's new 1254×1254 mark (`Downloads\agent-portal.png`, kept as
+  `src-tauri/icons/icon-source.png`) regenerated the full Tauri icon set via
+  `pnpm tauri icon` (32/64/128/256/512, ICO, ICNS, Store/Square tiles). The
+  generated `android/`/`ios/` extras were removed (desktop-only MVP). Tray
+  count/idle icons are painted in code (`tray/icon.rs`) and are unaffected.
+- **Version bump 2.5.0 → 2.6.0** in `tauri.conf.json`, `src-tauri/Cargo.toml`,
+  and `package.json` (Cargo.lock follows). Tags `v2.0.0`…`v2.5.0` are upstream's;
+  the next fork tag must be `v2.6.0`.
+- **Fork-owned updater key:** generated a fresh minisign keypair
+  (`~/.tauri/agent-portal-updater.key` + `.pub`, password in
+  `~/.tauri/agent-portal-updater.password` — outside the repo, never committed).
+  New pubkey (minisign `9D851C6E6E582DBB`, replacing upstream's
+  `E0A3BEC76D629B20`) is in `tauri.conf.json`; the private key + password were
+  set as the `TAURI_UPDATER_PRIVATE_KEY` / `TAURI_UPDATER_KEY_PASSWORD` GitHub
+  secrets on `brianmoney/agent-portal` via `gh secret set` (verified by name).
+  Losing the local key files means re-keying (users re-download): back them up.
+- **Release title:** `tauri-release.yml` `releaseName` now says
+  "Agent Portal …" instead of "Tunnel Pilot …".
+- **Formatting:** `cargo fmt` applied repo-wide (also fixed the drift CI's
+  `cargo fmt --check` would have rejected).
+- **To ship:** commit on `feat/agent-portal`, integrate to `master`, then
+  `git tag v2.6.0 && git push origin v2.6.0` (owner pushes; agents never push).
+  CI publishes a **draft** release — publish it manually on GitHub. Unsigned
+  local builds: `pnpm tauri build --bundles nsis --config
+  src-tauri/tauri.ci-gate.conf.json`.
+- **Verification:** `cargo fmt --check`, `cargo check --tests` (gui + server),
+  `pnpm check`, `pnpm lint`, `pnpm test` (267), `pnpm build` green.
+  `cargo clippy` is not installed on this machine's toolchain (CI installs it);
+  `cargo test` still exits `0xc0000139` here.
+
+### Kind-aware activity signalling: working / waiting dots (2026-12-21)
+
+Feedback: `kind` did nothing. Make it drive what the harness is doing —
+working sessions (pulsing green), waiting for an answer (yellow), etc.
+
+Verified live surfaces (2026-12-21):
+
+- **OpenCode 2.3.2** exposes a cookie-less HTTP status surface on the same
+  origin (the web UI itself runs there without any pairing cookie):
+  `GET /api/session/active` → `{"data":{…}}` keyed by running session id
+  ("sessions missing from the result are idle"), plus pending-prompt lists
+  `GET /api/permission/request` and `GET /api/form` → `{"data":[…]}`.
+  Probed live via `opencode api --standalone`: all three answer 200 with no
+  cookie. (The public OpenAPI doc omits the permission/form paths; the
+  binary strings + live 200s pinned them.)
+- **DSH 0.2.2-rc.5** binds *every* route behind its launch-token cookie
+  (`dsh-client-connection`: `/api` prefix + `/connect`; live probe of
+  `127.0.0.1:43080` 401s `/`, `/api`, `/api/info`, `/api/status`,
+  `/api/sessions`, `/api/health` alike). Its internal session state
+  (`idle`/`prompting`, `turn/start`/`turn/end`, ACP
+  `session.requestPermission`) is host-internal over a WebSocket RPC
+  (`/api/remote.mux`) — no cookie-less HTTP status exists, and the SPA
+  writes no `document.title` / DOM markers. So a DSH dot cannot be
+  refined without either storing a secret (forbidden by PLAN §3.5) or
+  injecting a watcher script into the canvas webview via
+  `initialization_script` (Tauri API verified). Deferred: DSH stays
+  reachability-only for now; the canvas-injection path is the follow-up.
+
+Implementation (kind now branches the passive probe):
+
+- `AgentActivityStatus` gains `working` / `waiting`
+  (`state/models.rs`, `types.ts`).
+- `ops::agents::activity`: after the reachability probe maps to `ready`,
+  `refine_status` runs for `kind == opencode` only — active sessions > 0 →
+  `working`; else any pending permission/form → `waiting`; else `ready`.
+  A failed status read (auth/shape/transport) always falls back to
+  `ready`: a status hiccup can never flip a healthy agent red/yellow, and
+  the webview session (cookies) stays authoritative for sign-in.
+- Frontend `agentDot`: `working` → green pulsing "Working…", `waiting` →
+  yellow "Waiting for you"; both outrank plain reachable. `web` and `dsh`
+  agents are unchanged (reachability + tunnel states only).
+- **Tests:** `status_count` pins the `{"data":…}` envelope reduction
+  (object map / array / missing / wrong-type). `cargo test` still exits
+  `0xc0000139` on this machine, so the Rust tests compile-check only.
+- **Verification:** `cargo check --tests`, `cargo check
+  --no-default-features --features server --tests`, `pnpm check`,
+  `pnpm lint`, `pnpm test`, `pnpm build` green. Interactive check next:
+  start an OpenCode prompt (dot pulses green), trigger a permission
+  prompt (dot goes yellow), let it finish (dot goes steady green).

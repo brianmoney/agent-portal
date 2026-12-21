@@ -56,6 +56,7 @@ const WS_OPEN = 1;
 const ERROR_KINDS: ReadonlySet<string> = new Set<AppErrorKind>([
   "ssh",
   "connection",
+  "portInUse",
   "notFound",
   "invalidInput",
   "config",

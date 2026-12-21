@@ -22,6 +22,7 @@
     agentDot,
     refreshAgentActivity,
     requestOpenAgent,
+    switchToLoadedAgent,
     toggleAgentLinkBar,
     reloadActiveCanvas,
     openActiveInBrowser,
@@ -81,8 +82,16 @@
   ];
 
   function openAgentFromRail(agent: AgentConfig): void {
-    if ($activeView !== "agents") activeView.set("agents");
-    requestOpenAgent(agent.id);
+    if ($activeView !== "agents") {
+      activeView.set("agents");
+      requestOpenAgent(agent.id);
+      return;
+    }
+    // Already on Agents: an already-loaded canvas is only shown (no
+    // prepare_agent re-probe / tunnel toggle). `pendingAgentOpen` is
+    // consumed by AgentsView's effect after a tick; going through
+    // `switchToLoadedAgent` here keeps the loaded fast-path in one call.
+    void switchToLoadedAgent(agent);
   }
 
   function addAgentFromRail(): void {
