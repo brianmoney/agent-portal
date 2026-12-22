@@ -10,9 +10,11 @@ import { get, writable } from "svelte/store";
 import type {
   AgentActivityView,
   AgentConfig,
+  CanvasActivity,
   CanvasBounds,
   ForwardStatus,
 } from "./types";
+import type { AgentActivityEvent } from "./events";
 import { canvasHost } from "./canvas";
 import { isWeb } from "./runtime";
 import { splitAgentUrl } from "./agentUrl";
@@ -183,6 +185,39 @@ export async function refreshAgentActivity(): Promise<void> {
   }
 }
 
+/**
+ * Fold one canvas-reported activity (`agents://activity` event) into the
+ * dot store: `working`/`waiting` refine the agent's entry immediately
+ * (the 5s probe would otherwise lag a DSH turn by up to one interval),
+ * `idle` clears the refinement back to plain reachable. Only a `ready` /
+ * `needsSignIn` entry is refined — a tunnel-down or unreachable agent
+ * keeps its honest state, and the next probe re-derives the rest.
+ */
+export function applyCanvasActivity(event: AgentActivityEvent): void {
+  const { agentId } = event;
+  const activity: CanvasActivity = event.activity;
+  agentActivity.update((map) => {
+    const current = map[agentId];
+    if (!current) return map;
+    if (
+      current.status !== "ready" &&
+      current.status !== "needsSignIn" &&
+      current.status !== "working" &&
+      current.status !== "waiting"
+    ) {
+      return map;
+    }
+    const status =
+      activity === "working"
+        ? "working"
+        : activity === "waiting"
+          ? "waiting"
+          : "ready";
+    if (current.status === status) return map;
+    return { ...map, [agentId]: { ...current, status } };
+  });
+}
+
 export function agentDot(
   agentId: string,
   launch: Record<string, AgentLaunchState>,
@@ -200,16 +235,20 @@ export function agentDot(
   if (st?.phase === "unreachable") {
     return { tone: "red", label: st.error, pulse: false };
   }
+  // Kind-aware activity (working/waiting) outranks the plain "Ready"
+  // launch phase: an opened agent must still pulse while it works and
+  // go yellow while it waits, not sit on a permanent steady green.
+  if (act?.status === "working") {
+    return { tone: "green", label: "Working…", pulse: true };
+  }
+  if (act?.status === "waiting") {
+    return { tone: "yellow", label: "Waiting for you", pulse: false };
+  }
   if (st?.phase === "ready") {
     return { tone: "green", label: "Ready", pulse: false };
   }
   switch (act?.status) {
-    // Kind-aware refinement (OpenCode): a running session beats a pending
-    // prompt, and both outrank the plain reachable green.
-    case "working":
-      return { tone: "green", label: "Working…", pulse: true };
-    case "waiting":
-      return { tone: "yellow", label: "Waiting for you", pulse: false };
+    // working/waiting are handled above so they outrank the ready phase.
     case "ready":
       return { tone: "green", label: "Reachable", pulse: false };
     case "needsSignIn":

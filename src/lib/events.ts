@@ -17,6 +17,7 @@ import {
 import type {
   AgentConfig,
   AppSettings,
+  CanvasActivity,
   ForwardConfig,
   ForwardStatus,
   HostKeyMismatch,
@@ -37,6 +38,8 @@ export const EVENTS = {
   settingsChanged: "settings://changed",
   variablesChanged: "variables://changed",
   agentsChanged: "agents://changed",
+  /** Canvas-reported working/waiting/idle for one agent (DSH watcher). */
+  agentsActivity: "agents://activity",
   updateStatus: "update://status",
   updateProgress: "update://progress",
   windowFocus: "window://focus",
@@ -64,6 +67,12 @@ export interface TunnelStatsEvent {
 export interface UpdateProgressEvent {
   downloaded: number;
   total: number | null;
+}
+
+/** Payload of `agents://activity`: one agent's canvas-reported state. */
+export interface AgentActivityEvent {
+  agentId: string;
+  activity: CanvasActivity;
 }
 
 // --- Typed subscription helpers ---
@@ -97,6 +106,10 @@ export const onVariablesChanged = (
 export const onAgentsChanged = (
   cb: EventCallback<AgentConfig[]>,
 ): Promise<UnlistenFn> => listen(EVENTS.agentsChanged, cb);
+
+export const onAgentsActivity = (
+  cb: EventCallback<AgentActivityEvent>,
+): Promise<UnlistenFn> => listen(EVENTS.agentsActivity, cb);
 
 export const onSettingsChanged = (
   cb: EventCallback<AppSettings>,

@@ -192,6 +192,11 @@ pub struct AppState {
     agents: RwLock<Vec<AgentConfig>>,
     /// Serializes agent validation against its save (unique name check).
     agents_lock: tokio::sync::Mutex<()>,
+    /// Latest canvas-reported activity per agent (working/waiting/idle),
+    /// pushed by the injected DSH watcher in each agent's canvas webview.
+    /// In-memory only: a portal restart starts cold and the watchers
+    /// re-report within one poll interval of the next canvas load.
+    canvas_activity: RwLock<std::collections::HashMap<String, models::CanvasActivity>>,
     /// Web-only proof bookkeeping for secret variables (03 §24).
     pub web_guard: crate::ops::variables::WebGuard,
     /// App settings — RAM mirror of the persisted file.
@@ -266,6 +271,7 @@ impl AppState {
             variables_lock: tokio::sync::Mutex::new(()),
             agents: RwLock::new(doc.agents),
             agents_lock: tokio::sync::Mutex::new(()),
+            canvas_activity: RwLock::new(std::collections::HashMap::new()),
             web_guard: Default::default(),
             settings: RwLock::new(doc.settings),
             logs,
@@ -296,6 +302,7 @@ impl AppState {
             variables_lock: tokio::sync::Mutex::new(()),
             agents: RwLock::new(Vec::new()),
             agents_lock: tokio::sync::Mutex::new(()),
+            canvas_activity: RwLock::new(std::collections::HashMap::new()),
             web_guard: Default::default(),
             settings: RwLock::new(AppSettings::default()),
             logs,
@@ -568,6 +575,53 @@ impl AppState {
     /// Emit `agents://changed` with the current agent list.
     pub fn emit_agents_changed(&self) {
         self.emit(events::AGENTS_CHANGED, self.agents_snapshot());
+    }
+
+    /// Record one agent's canvas-reported activity and emit
+    /// `agents://activity` so the rail dot updates immediately (the 5s
+    /// probe above only covers kinds with a cookie-less status API).
+    /// Reports that do not change the state are dropped — the watcher
+    /// polls, and an unchanged state must not spam the frontend.
+    pub fn report_canvas_activity(&self, agent_id: &str, activity: models::CanvasActivity) {
+        let changed = match self.canvas_activity.write() {
+            Ok(mut g) => {
+                let previous = g.get(agent_id).copied();
+                if previous == Some(activity) {
+                    false
+                } else {
+                    g.insert(agent_id.to_string(), activity);
+                    true
+                }
+            }
+            Err(_) => false,
+        };
+        if changed {
+            self.emit(
+                events::AGENTS_ACTIVITY,
+                models::AgentActivityEvent {
+                    agent_id: agent_id.to_string(),
+                    activity,
+                },
+            );
+        }
+    }
+
+    /// Latest canvas-reported activity for one agent (`None` until its
+    /// watcher first reports — the canvas may never have been opened).
+    pub fn canvas_activity(&self, agent_id: &str) -> Option<models::CanvasActivity> {
+        self.canvas_activity
+            .read()
+            .ok()
+            .and_then(|g| g.get(agent_id).copied())
+    }
+
+    /// Drop one agent's canvas-reported activity (its canvas was closed or
+    /// the agent was deleted), so a stale `working`/`waiting` can never
+    /// outlive the webview that reported it.
+    pub fn clear_canvas_activity(&self, agent_id: &str) {
+        if let Ok(mut g) = self.canvas_activity.write() {
+            g.remove(agent_id);
+        }
     }
 
     /// Emit `settings://changed` with the current settings.

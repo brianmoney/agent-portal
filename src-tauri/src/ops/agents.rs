@@ -490,18 +490,38 @@ async fn probe_with(
 /// asks the agent's own server whether any session is running right now
 /// (`working`) or a permission/form/question is pending (`waiting`). Any
 /// failure — unsupported kind, auth, unexpected shape — returns `fallback`
-/// unchanged. Only OpenCode exposes a cookie-less passive surface today
-/// (`GET /api/session/active` + `/api/permission/request` + `/api/form`,
-/// all verified against opencode 2.3.2, `{"data":…}` envelope); DSH binds
-/// every route to its launch-token cookie, so it stays reachability-only
-/// until a signed-in probe is possible without storing a secret.
+/// unchanged.
+///
+/// Two passive surfaces, both verified live 2026-12-21:
+/// - **OpenCode** exposes a cookie-less HTTP surface (`GET
+///   /api/session/active` + `/api/permission/request` + `/api/form`,
+///   opencode 2.3.2, `{"data":…}` envelope), probed below.
+/// - **DSH** binds every route to its launch-token cookie, so no
+///   cookie-less probe exists; instead its signed-in canvas runs an
+///   injected DOM watcher (`canvas::activity_watcher_script`) that
+///   reports working/waiting/idle back over IPC into
+///   [`AppState::canvas_activity`]. Here that report simply refines
+///   `ready` the same way — a `None` report (canvas never opened) keeps
+///   the reachability fallback. The report is only ever applied on top
+///   of `ready`, never the reverse, so a stale or spoofed report can
+///   never flip a healthy agent red/yellow here either.
 async fn refine_status(
+    state: &std::sync::Arc<AppState>,
+    agent_id: &str,
     base: &Url,
     kind: AgentKind,
     fallback: AgentActivityStatus,
 ) -> AgentActivityStatus {
-    if kind != AgentKind::Opencode {
-        return fallback;
+    match kind {
+        AgentKind::Opencode => {}
+        AgentKind::Dsh => {
+            return match state.canvas_activity(agent_id) {
+                Some(crate::state::models::CanvasActivity::Working) => AgentActivityStatus::Working,
+                Some(crate::state::models::CanvasActivity::Waiting) => AgentActivityStatus::Waiting,
+                _ => fallback,
+            };
+        }
+        AgentKind::Web => return fallback,
     }
     let client = match reqwest::Client::builder()
         .timeout(ACTIVITY_PROBE_TIMEOUT)
@@ -672,6 +692,7 @@ pub async fn activity(state: &std::sync::Arc<AppState>) -> Vec<AgentActivityView
         };
         let agent_id = agent.id.clone();
         let kind = agent.kind;
+        let state_for_probe = state.clone();
         probes.spawn(async move {
             let (status, http_status, error) =
                 probe_with(&base, &health_path, ACTIVITY_PROBE_TIMEOUT).await;
@@ -688,7 +709,7 @@ pub async fn activity(state: &std::sync::Arc<AppState>) -> Vec<AgentActivityView
             // reverse), so a status-endpoint hiccup cannot flip a healthy
             // agent red/yellow here — the webview session stays authoritative.
             if matches!(status, AgentActivityStatus::Ready) {
-                status = refine_status(&base, kind, status).await;
+                status = refine_status(&state_for_probe, &agent_id, &base, kind, status).await;
             }
             (
                 index,

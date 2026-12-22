@@ -26,6 +26,7 @@ vi.mock("./events", () => {
     onSettingsChanged: register("onSettingsChanged"),
     onVariablesChanged: register("onVariablesChanged"),
     onAgentsChanged: register("onAgentsChanged"),
+    onAgentsActivity: register("onAgentsActivity"),
     onUpdateStatus: register("onUpdateStatus"),
     onUpdateProgress: register("onUpdateProgress"),
     onWindowFocus: register("onWindowFocus"),

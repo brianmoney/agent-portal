@@ -20,6 +20,7 @@ import type { UnlistenFn } from "./transport";
 import { appHydrate } from "./ipc";
 import {
   onEventsResumed,
+  onAgentsActivity,
   onAgentsChanged,
   onForwardsChanged,
   onGroupsChanged,
@@ -43,6 +44,7 @@ import {
 } from "./stores/forwards";
 import { applyGroups } from "./stores/groups";
 import { applyAgents } from "./stores/agents";
+import { applyCanvasActivity } from "./agentWorkspace";
 import { appendLogLine, resetLogs, setLogs } from "./stores/logs";
 import { applySettings, setKeychainAvailable } from "./stores/settings";
 import { applyVariables } from "./stores/variables";
@@ -82,6 +84,7 @@ export async function subscribeEvents(): Promise<UnlistenFn> {
     onSettingsChanged((e) => applySettings(e.payload)),
     onVariablesChanged((e) => applyVariables(e.payload)),
     onAgentsChanged((e) => applyAgents(e.payload)),
+    onAgentsActivity((e) => applyCanvasActivity(e.payload)),
     onUpdateStatus((e) => applyUpdateStatus(e.payload)),
     onUpdateProgress((e) => applyUpdateProgress(e.payload)),
     onWindowFocus(() => {

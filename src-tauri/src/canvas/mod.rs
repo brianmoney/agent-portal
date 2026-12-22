@@ -11,11 +11,14 @@
 //! The frontend drives this through `src/lib/canvas.ts`.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
+
+use crate::state::models::{AgentKind, CanvasActivity};
+use crate::state::AppState;
 
 use crate::error::{AppError, Result};
 
@@ -25,6 +28,154 @@ pub const CANVAS_LABEL_PREFIX: &str = "agent-canvas-";
 /// How long `canvas_open` waits for a new agent's loopback port to accept a
 /// TCP connection before telling the user nothing is listening.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Name of the canvas-activity plugin (see [`activity_plugin`]). The
+/// injected watcher invokes `plugin:agent-activity|report`; Tauri ACL-gates
+/// plugin commands from remote origins unless a capability grants them, so
+/// the grant is added per canvas webview at creation time
+/// ([`grant_activity_capability`]) — the main window never holds it, and
+/// agent page content can only ever say what it is doing (working /
+/// waiting / idle for its own agent id), never reach app commands.
+pub const ACTIVITY_REPORT_CMD: &str = "plugin:agent-activity|report";
+
+/// Build the DSH activity-watcher initialization script for one agent's
+/// canvas. Injected before any page script runs (Tauri guarantees init
+/// scripts execute before the page's own scripts, on every navigation),
+/// it polls the signed-in DSH DOM every 2s and reports state changes:
+///
+/// - `waiting`: an approval / question / plan-review prompt is on screen
+///   (`[data-approval-key]`, `[data-question-key]`, `[data-plan-review-key]`
+///   — stable data attributes in DSH's client bundles, dsh-client-ui-approval /
+///   -user-questions; the conversation UI itself keys off them too).
+///   Checked first: a pending prompt beats a running turn, matching the
+///   OpenCode backend's precedence.
+/// - `working`: the composer is showing its stop affordance while a turn
+///   streams. DSH's send button swaps to a stop button labelled
+///   `input.stop` ("Stop generating", localized) — matched on that
+///   localized text plus the unlocalized `aria-label` forms, and never
+///   on disabled buttons (a disabled stop is not streaming).
+/// - `idle`: neither.
+///
+/// Only state *changes* are reported (plus the first observation), so the
+/// channel stays quiet. Anything unexpected — no `__TAURI_INTERNALS__`
+/// (opened outside the portal), a throwing probe — is swallowed: a
+/// watcher hiccup must never break the agent page it lives in.
+fn activity_watcher_script(agent_id: &str) -> String {
+    // The id is a uuid we generated, but escape defensively anyway: this
+    // string becomes JavaScript in an untrusted page.
+    let escaped = agent_id.replace('\\', "\\\\").replace('\'', "\\'");
+    format!(
+        r#"(function () {{
+  var AGENT_ID = '{escaped}';
+  var LAST = null;
+  function eff(el) {{
+    if (!el) return false;
+    if (el.disabled) return false;
+    var s = null;
+    try {{ s = window.getComputedStyle(el); }} catch (e) {{ return true; }}
+    return !(s.display === 'none' || s.visibility === 'hidden');
+  }}
+  function probe() {{
+    try {{
+      if (document.querySelector('[data-approval-key],[data-question-key],[data-plan-review-key]')) return 'waiting';
+      var btns = document.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) {{
+        var b = btns[i];
+        var label = (b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '');
+        if (/stop generating|Stop generating|停止生成/i.test(label) && eff(b)) return 'working';
+      }}
+      return 'idle';
+    }} catch (e) {{ return null; }}
+  }}
+  function tick() {{
+    var state = probe();
+    if (state === null || state === LAST) return;
+    LAST = state;
+    try {{
+      var invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (invoke) invoke('{ACTIVITY_REPORT_CMD}', {{ agentId: AGENT_ID, state: state }}).catch(function () {{}});
+    }} catch (e) {{}}
+  }}
+  tick();
+  setInterval(tick, 2000);
+}})()"#
+    )
+}
+
+/// The `report` command of the activity plugin: the injected DSH watcher
+/// reports working / waiting / idle for its agent. Accepted only in the
+/// exact shape the watcher sends — an agent id that still exists, is a
+/// DSH agent, and whose canvas label matches the calling webview
+/// (`agent-canvas-<safe id>`, the same sanitization [`canvas_label`]
+/// builds) — plus one of the three closed states. Anything else is
+/// dropped with `Ok(())`: untrusted page content gets no error oracle
+/// and no reach into app commands (see [`ACTIVITY_REPORT_CMD`]).
+#[tauri::command]
+fn report_activity(
+    webview: tauri::Webview,
+    app_state: tauri::State<'_, Arc<AppState>>,
+    agent_id: String,
+    state: String,
+) {
+    let activity = match state.as_str() {
+        "working" => CanvasActivity::Working,
+        "waiting" => CanvasActivity::Waiting,
+        "idle" => CanvasActivity::Idle,
+        _ => return,
+    };
+    // The caller must be that agent's own canvas webview…
+    if webview.label() != canvas_label(&agent_id) {
+        tracing::warn!(
+            label = webview.label(),
+            claimed = %agent_id,
+            "canvas: activity report from a webview that is not that agent's canvas; dropped"
+        );
+        return;
+    }
+    // …for an agent that still exists and is a DSH agent. A report for a
+    // deleted agent (its canvas is being torn down) is dropped, never
+    // resurrected into the activity map.
+    match app_state.get_agent(&agent_id) {
+        Some(agent) if agent.kind == AgentKind::Dsh => {}
+        _ => return,
+    }
+    app_state.report_canvas_activity(&agent_id, activity);
+}
+
+/// The canvas-activity plugin: exactly one command (`report`), reachable
+/// from remote origins only where a runtime capability grants it (per
+/// canvas webview, see [`grant_activity_capability`]). Registered in
+/// `lib.rs` alongside the other plugins.
+pub fn activity_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, ()> {
+    tauri::plugin::Builder::new("agent-activity")
+        .invoke_handler(tauri::generate_handler![report_activity])
+        .build()
+}
+
+/// Grant one canvas webview the ability to invoke the activity plugin
+/// from its remote origin. Tauri 2 ACL-gates plugin commands from
+/// non-local origins (webview/mod.rs `on_message`): without this, the
+/// watcher's invoke is rejected before it reaches Rust. Scoped to this
+/// one webview label and this one permission (`agent-activity:allow-report`
+/// names the plugin's single command) — the main window and every other
+/// webview never hold it.
+///
+/// Labels are dynamic (`agent-canvas-<id>`), so the capability cannot be
+/// a static file; it is registered at runtime when the DSH canvas is
+/// created. Registration failures are logged, not fatal: worst case the
+/// dot falls back to reachability-only, exactly as before this feature.
+fn grant_activity_capability(app: &AppHandle, label: &str, agent_url: &Url) {
+    use tauri::ipc::CapabilityBuilder;
+    let origin = format!("{}://{}/*", agent_url.scheme(), agent_url.authority());
+    let capability = CapabilityBuilder::new(format!("agent-activity-{label}"))
+        .local(false)
+        .remote(origin)
+        .webview(label)
+        .permission("agent-activity:allow-report");
+    if let Err(e) = app.add_capability(capability) {
+        tracing::warn!(label, error = %e, "canvas: could not grant activity-report capability");
+    }
+}
 
 /// Hosts a canvas webview may navigate to, per webview label. Populated from the
 /// URL a canvas is opened with and from each explicit `canvas_navigate` URL (a
@@ -110,6 +261,15 @@ fn canvas_label(agent_id: &str) -> String {
         })
         .collect();
     format!("{CANVAS_LABEL_PREFIX}{safe}")
+}
+
+/// The agent id a canvas label was built from (inverse of [`canvas_label`]
+/// for ids made of label-safe characters — every id we generate is a uuid).
+fn canvas_agent_id(label: &str) -> String {
+    label
+        .strip_prefix(CANVAS_LABEL_PREFIX)
+        .unwrap_or(label)
+        .to_string()
 }
 
 /// Parse and normalise an agent canvas URL.
@@ -259,6 +419,7 @@ fn hide_other_canvases(app: &AppHandle, keep: &str) {
 #[tauri::command]
 pub async fn canvas_open(
     app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
     agent_id: String,
     url: String,
     x: f64,
@@ -299,9 +460,26 @@ pub async fn canvas_open(
 
     hide_other_canvases(&app, &label);
     let nav_label = label.clone();
+    // DSH activity watcher: only for DSH agents (the only kind with no
+    // cookie-less status API — see activity_watcher_script). Injected
+    // before the page's own scripts on every load/navigation, including
+    // pairing-link navigations (a navigated webview keeps its builder
+    // init scripts), so the signed-in DOM is observed from the first paint.
+    let watcher = if state
+        .get_agent(&agent_id)
+        .is_some_and(|agent| agent.kind == AgentKind::Dsh)
+    {
+        Some(activity_watcher_script(&agent_id))
+    } else {
+        None
+    };
+    if watcher.is_some() {
+        grant_activity_capability(&app, &label, &parsed);
+    }
     window
         .add_child(
             WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed.clone()))
+                .initialization_script(watcher.unwrap_or_default())
                 .on_page_load(|webview, payload| {
                     let phase = match payload.event() {
                         PageLoadEvent::Started => "started",
@@ -427,9 +605,14 @@ pub fn canvas_navigate(app: AppHandle, agent_id: String, url: String) -> Result<
 
 /// Destroy one agent's canvas webview (agent deleted / explicit close).
 #[tauri::command]
-pub fn canvas_close(app: AppHandle, agent_id: String) -> Result<()> {
+pub fn canvas_close(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    agent_id: String,
+) -> Result<()> {
     let label = canvas_label(&agent_id);
     forget_hosts(&label);
+    state.clear_canvas_activity(&agent_id);
     if let Some(webview) = app.get_webview(&label) {
         webview
             .close()
@@ -454,7 +637,7 @@ pub fn canvas_hide_all(app: AppHandle) -> Result<()> {
 
 /// Destroy every agent canvas webview (view teardown / app exit).
 #[tauri::command]
-pub fn canvas_close_all(app: AppHandle) -> Result<()> {
+pub fn canvas_close_all(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<()> {
     let labels: Vec<String> = app
         .webviews()
         .into_keys()
@@ -462,6 +645,7 @@ pub fn canvas_close_all(app: AppHandle) -> Result<()> {
         .collect();
     for label in labels {
         forget_hosts(&label);
+        state.clear_canvas_activity(&canvas_agent_id(&label));
         if let Some(webview) = app.get_webview(&label) {
             if let Err(e) = webview.close() {
                 tracing::warn!(label = %label, error = %e, "canvas: close failed");

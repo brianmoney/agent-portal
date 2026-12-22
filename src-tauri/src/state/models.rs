@@ -360,6 +360,30 @@ pub struct AgentActivityView {
     pub error: Option<String>,
 }
 
+/// Canvas-reported activity for engines with no cookie-less status API
+/// (today: DSH). The injected watcher (`canvas::activity_watcher_script`)
+/// observes the signed-in agent DOM and reports `working` (a turn is
+/// streaming) / `waiting` (an approval/question/plan-review prompt is on
+/// screen) / `idle` (neither). Carried by `agents://activity`; the frontend
+/// folds it into the same dot as the probed `AgentActivityView`s. Deliberately
+/// a closed set of three states — agent page content can never inject
+/// reachability/tunnel states, only say what it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CanvasActivity {
+    Working,
+    Waiting,
+    Idle,
+}
+
+/// Payload for `agents://activity`: one agent's canvas-reported state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivityEvent {
+    pub agent_id: AgentId,
+    pub activity: CanvasActivity,
+}
+
 /// The 5-state tunnel status (spec 04 §4). `disconnecting` is a real transient
 /// (clicks ignored while in it); `error` allows retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

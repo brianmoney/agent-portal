@@ -34,6 +34,11 @@ pub const SETTINGS_CHANGED: &str = "settings://changed";
 /// `Vec<AgentConfig>` — agent launcher entries mutated (fork extension).
 pub const AGENTS_CHANGED: &str = "agents://changed";
 
+/// `{ agentId, activity }` — a canvas watcher reported `working`/`waiting`/
+/// `idle` for one agent (fork extension; DSH has no cookie-less status API,
+/// so its signed-in canvas DOM is observed instead — canvas/mod.rs).
+pub const AGENTS_ACTIVITY: &str = "agents://activity";
+
 /// `UpdateStatus` — update availability changed.
 pub const UPDATE_STATUS: &str = "update://status";
 

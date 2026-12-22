@@ -851,3 +851,45 @@ Implementation (kind now branches the passive probe):
   `pnpm lint`, `pnpm test`, `pnpm build` green. Interactive check next:
   start an OpenCode prompt (dot pulses green), trigger a permission
   prompt (dot goes yellow), let it finish (dot goes steady green).
+
+### DSH activity watcher + dot precedence fix (2026-12-22)
+
+Follow-up to the section above: the owner saw no working/waiting dots.
+Two causes: (1) DSH was reachability-only by design (above), and (2) a
+frontend bug — `agentDot` returned the `ready` launch phase *before* the
+working/waiting cases, so any already-opened agent sat on a permanent
+steady-green "Ready" and the OpenCode refinement never showed.
+
+- **Precedence fix** (`agentWorkspace.ts`): `working`/`waiting` activity
+  now outrank the `ready` launch phase (launch-phase failures still
+  win). Regression tests pin all three orderings.
+- **DSH watcher** (`canvas/mod.rs`): DSH-kind canvases get an injected
+  `initialization_script` that polls the signed-in DOM every 2s —
+  `[data-approval-key]` / `[data-question-key]` / `[data-plan-review-key]`
+  present → `waiting` (checked first, stable data attributes in DSH's
+  client bundles); the composer's stop affordance (`input.stop`,
+  "Stop generating", localized, enabled + visible) → `working`; else
+  `idle`. Only changes are reported, via
+  `window.__TAURI_INTERNALS__.invoke('plugin:agent-activity|report', …)`
+  to a new one-command plugin. Tauri 2.11 ACL-gates plugin commands
+  from remote origins (`on_message` drops them without ACL), so a
+  runtime capability (`agent-activity:allow-report`, scoped to that one
+  canvas webview + agent origin) is registered at canvas creation —
+  the main window never holds it. The handler re-validates: caller must
+  be that agent's own canvas label, agent must still exist and be
+  `kind=dsh`, state must be one of the three closed values; anything
+  else is silently dropped. Reports land in `AppState::canvas_activity`,
+  emit `agents://activity` (deduped), and `refine_status` applies them
+  over a `ready` probe exactly like OpenCode's HTTP refinement. Canvas
+  close/close-all clear the entry so a stale state cannot outlive its
+  webview. No secret is stored — the probe stays cookie-less.
+- **Frontend** (`events.ts`, `hydrate.ts`, `agentWorkspace.ts`):
+  `onAgentsActivity` folds each report into the dot store immediately
+  (`applyCanvasActivity`: working/waiting/idle refine ready/working/
+  waiting entries; tunnel-down/unreachable are never overridden), so
+  DSH dots react within ~2s instead of waiting for the 5s probe.
+- **Verification:** `cargo check --tests` + `--features server`,
+  `cargo fmt --check`, `pnpm check`, `pnpm lint`, `pnpm test` (274)
+  green. Interactive check: open a DSH agent, send a prompt (dot pulses
+  green within ~2s, yellow while a permission/question card is up,
+  steady green when done); same for OpenCode.

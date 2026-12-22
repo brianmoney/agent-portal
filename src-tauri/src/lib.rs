@@ -113,6 +113,11 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Canvas activity reports (fork extension): the injected DSH
+        // watcher in each agent's canvas webview reports working/waiting/
+        // idle here. One command, granted per canvas webview at runtime
+        // (canvas/mod.rs) — the main window never holds the permission.
+        .plugin(crate::canvas::activity_plugin())
         // Full M4 command surface (spec 02 §6). Kept in lockstep with
         // `src/lib/ipc.ts` + `src/lib/types.ts` + the spec 02 tables (AGENTS §1);
         // the capabilities in `capabilities/default.json` scope these to the

@@ -189,6 +189,16 @@ export interface AgentActivityView {
   error: string | null;
 }
 
+/**
+ * Canvas-reported activity (mirrors Rust `CanvasActivity`): the injected
+ * DSH watcher in an agent's canvas reports what the signed-in agent DOM
+ * is doing — `working` (a turn is streaming), `waiting` (an approval /
+ * question / plan-review prompt is on screen), `idle` (neither). Carried
+ * by the `agents://activity` event; folded into the rail dot alongside
+ * the probed `AgentActivityView`s.
+ */
+export type CanvasActivity = "working" | "waiting" | "idle";
+
 // --- Settings (spec 04 §3) ---
 
 export type ThemeMode = "system" | "light" | "dark";

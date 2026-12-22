@@ -30,13 +30,17 @@ vi.mock("./canvas", () => ({
 
 import {
   activeAgentId,
+  agentActivity,
+  agentDot,
   agentLaunchState,
+  applyCanvasActivity,
   launchingAgentIds,
   loadedAgentIds,
   runAgent,
   setCanvasBounds,
   switchToLoadedAgent,
 } from "./agentWorkspace";
+import type { AgentActivityView } from "./types";
 
 const agentA: AgentConfig = {
   id: "agent-a",
@@ -184,5 +188,97 @@ describe("switchToLoadedAgent", () => {
 
     expect(prepareAgent).toHaveBeenCalledTimes(1);
     expect(canvasNavigate).toHaveBeenCalledWith(agentA.id, pairing);
+  });
+});
+
+// Regression: agentDot returned the "ready" launch phase before the
+// working/waiting activity cases, so an opened agent sat on a permanent
+// steady green "Ready" and never pulsed/yellowed.
+describe("agentDot activity precedence", () => {
+  const opened = {
+    [agentA.id]: {
+      phase: "ready" as const,
+      url: agentA.url,
+      tunnelStatus: "connected" as const,
+      httpStatus: 200,
+    },
+  };
+
+  function activity(
+    status: AgentActivityView["status"],
+  ): Record<string, AgentActivityView> {
+    return {
+      [agentA.id]: { agentId: agentA.id, status, httpStatus: 200, error: null },
+    };
+  }
+
+  it("pulses green Working… even when the launch phase is ready", () => {
+    expect(agentDot(agentA.id, opened, activity("working"), {})).toEqual({
+      tone: "green",
+      label: "Working…",
+      pulse: true,
+    });
+  });
+
+  it("shows yellow Waiting for you even when the launch phase is ready", () => {
+    expect(agentDot(agentA.id, opened, activity("waiting"), {})).toEqual({
+      tone: "yellow",
+      label: "Waiting for you",
+      pulse: false,
+    });
+  });
+
+  it("keeps plain Ready when reachable and idle", () => {
+    expect(agentDot(agentA.id, opened, activity("ready"), {})).toEqual({
+      tone: "green",
+      label: "Ready",
+      pulse: false,
+    });
+  });
+
+  it("launch-phase failures still win over activity", () => {
+    const failed = {
+      [agentA.id]: { phase: "unreachable" as const, error: "boom" },
+    };
+    expect(agentDot(agentA.id, failed, activity("working"), {})).toEqual({
+      tone: "red",
+      label: "boom",
+      pulse: false,
+    });
+  });
+});
+
+// Canvas-reported activity (DSH watcher): folds working/waiting/idle
+// into the probed dot entry without touching honest down states.
+describe("applyCanvasActivity", () => {
+  function seed(status: AgentActivityView["status"]): void {
+    agentActivity.set({
+      [agentA.id]: { agentId: agentA.id, status, httpStatus: 200, error: null },
+    });
+  }
+
+  it("refines a reachable agent to working, then waiting, then idle", () => {
+    seed("ready");
+    applyCanvasActivity({ agentId: agentA.id, activity: "working" });
+    expect(get(agentActivity)[agentA.id]?.status).toBe("working");
+    applyCanvasActivity({ agentId: agentA.id, activity: "waiting" });
+    expect(get(agentActivity)[agentA.id]?.status).toBe("waiting");
+    applyCanvasActivity({ agentId: agentA.id, activity: "idle" });
+    expect(get(agentActivity)[agentA.id]?.status).toBe("ready");
+  });
+
+  it("never overrides tunnel-down / unreachable entries", () => {
+    seed("tunnelDown");
+    applyCanvasActivity({ agentId: agentA.id, activity: "working" });
+    expect(get(agentActivity)[agentA.id]?.status).toBe("tunnelDown");
+    seed("unreachable");
+    applyCanvasActivity({ agentId: agentA.id, activity: "waiting" });
+    expect(get(agentActivity)[agentA.id]?.status).toBe("unreachable");
+  });
+
+  it("ignores reports for agents with no probed entry yet", () => {
+    agentActivity.set({});
+    applyCanvasActivity({ agentId: agentA.id, activity: "working" });
+    expect(get(agentActivity)).toEqual({});
   });
 });
