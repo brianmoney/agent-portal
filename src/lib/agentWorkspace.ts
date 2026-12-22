@@ -81,6 +81,14 @@ export const readyAgents = writable<Record<string, boolean>>(readReadyAgents());
 
 export const agentLaunchState = writable<Record<string, AgentLaunchState>>({});
 export const agentActivity = writable<Record<string, AgentActivityView>>({});
+/**
+ * Latest canvas-reported activity per agent (working/waiting/idle), kept
+ * independently of the probed `agentActivity` map. The 5s probe must not
+ * erase a live canvas refinement (a cookie-less probe cannot see DSH/
+ * OpenCode session state), and a canvas event that arrives before the
+ * first probe must not be dropped — `refreshAgentActivity` merges both.
+ */
+export const canvasActivityState = writable<Record<string, CanvasActivity>>({});
 export const activeAgentId = writable<string | null>(null);
 /** Per-agent launch guard: each agent runs independently, but a repeat click
  * on the SAME agent while it launches is dropped (no duplicate prepare). */
@@ -172,13 +180,30 @@ export function markActiveReady(): void {
   markAgentReady(id);
 }
 
+/**
+ * Merge one probed row with the remembered canvas activity: a live
+ * `working`/`waiting` canvas report refines a reachable (`ready` /
+ * `needsSignIn`) probe, but never overrides an honest down state
+ * (tunnel-down / unreachable / connecting).
+ */
+function mergeCanvasActivity(
+  row: AgentActivityView,
+  canvas: Record<string, CanvasActivity>,
+): AgentActivityView {
+  const activity = canvas[row.agentId];
+  if (!activity || activity === "idle") return row;
+  if (row.status !== "ready" && row.status !== "needsSignIn") return row;
+  return { ...row, status: activity };
+}
+
 /** Passive activity sample for the rail dots (never connects tunnels). */
 export async function refreshAgentActivity(): Promise<void> {
   if (isWeb) return;
   try {
     const rows = await getAgentActivity();
+    const canvas = get(canvasActivityState);
     const next: Record<string, AgentActivityView> = {};
-    for (const row of rows) next[row.agentId] = row;
+    for (const row of rows) next[row.agentId] = mergeCanvasActivity(row, canvas);
     agentActivity.set(next);
   } catch {
     // Keep the last sample; dots must never flicker on a transient failure.
@@ -187,15 +212,15 @@ export async function refreshAgentActivity(): Promise<void> {
 
 /**
  * Fold one canvas-reported activity (`agents://activity` event) into the
- * dot store: `working`/`waiting` refine the agent's entry immediately
- * (the 5s probe would otherwise lag a DSH turn by up to one interval),
- * `idle` clears the refinement back to plain reachable. Only a `ready` /
- * `needsSignIn` entry is refined — a tunnel-down or unreachable agent
- * keeps its honest state, and the next probe re-derives the rest.
+ * dot store: remember it (so the next 5s probe merge keeps it) and refine
+ * the agent's entry immediately. `idle` clears the refinement back to
+ * plain reachable. A report for an agent with no probed entry yet is
+ * remembered, not dropped — the next probe picks it up.
  */
 export function applyCanvasActivity(event: AgentActivityEvent): void {
   const { agentId } = event;
   const activity: CanvasActivity = event.activity;
+  canvasActivityState.update((map) => ({ ...map, [agentId]: activity }));
   agentActivity.update((map) => {
     const current = map[agentId];
     if (!current) return map;
@@ -453,6 +478,11 @@ export async function closeActiveCanvas(): Promise<void> {
         delete next[id];
         return next;
       });
+      canvasActivityState.update((map) => {
+        const next = { ...map };
+        delete next[id];
+        return next;
+      });
     }
     activeAgentId.set(null);
   }
@@ -494,6 +524,11 @@ export async function removeAgent(agentId: string): Promise<void> {
   }
   clearAgentReady(agentId);
   removeLaunch(agentId);
+  canvasActivityState.update((map) => {
+    const next = { ...map };
+    delete next[agentId];
+    return next;
+  });
   await deleteAgent(agentId);
   void refreshAgentActivity();
 }

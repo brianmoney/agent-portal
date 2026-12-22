@@ -487,24 +487,28 @@ async fn probe_with(
 }
 
 /// Kind-aware refinement of a reachable agent's activity (sidebar dot):
-/// asks the agent's own server whether any session is running right now
-/// (`working`) or a permission/form/question is pending (`waiting`). Any
-/// failure — unsupported kind, auth, unexpected shape — returns `fallback`
-/// unchanged.
+/// asks the agent whether any session is running right now (`working`) or
+/// a permission/form/question is pending (`waiting`). Any failure —
+/// unsupported kind, auth, unexpected shape — returns `fallback`
+/// unchanged, EXCEPT that a canvas watcher report still refines the dot:
+/// the watcher's DOM observation is the signed-in truth, so a cookie-less
+/// HTTP 401 must not erase it.
 ///
-/// Two passive surfaces, both verified live 2026-12-21:
-/// - **OpenCode** exposes a cookie-less HTTP surface (`GET
-///   /api/session/active` + `/api/permission/request` + `/api/form`,
-///   opencode 2.3.2, `{"data":…}` envelope), probed below.
-/// - **DSH** binds every route to its launch-token cookie, so no
-///   cookie-less probe exists; instead its signed-in canvas runs an
-///   injected DOM watcher (`canvas::activity_watcher_script`) that
-///   reports working/waiting/idle back over IPC into
-///   [`AppState::canvas_activity`]. Here that report simply refines
-///   `ready` the same way — a `None` report (canvas never opened) keeps
-///   the reachability fallback. The report is only ever applied on top
-///   of `ready`, never the reverse, so a stale or spoofed report can
-///   never flip a healthy agent red/yellow here either.
+/// Two passive surfaces:
+/// - **OpenCode** HTTP (`GET /api/session/active` + `/api/permission/request`
+///   + `/api/form`, `{"data":…}` envelope). NOTE: verified live 2026-12-22
+///   that `/api/*` returns **401** without the session cookie on the
+///   deployed server (the earlier "cookie-less 200" no longer holds), so
+///   this probe alone can never refine the dot there — the canvas watcher
+///   below is now the primary signal for OpenCode too, with HTTP kept as
+///   a secondary source when it does answer.
+/// - **Canvas watcher** (DSH + OpenCode): the signed-in canvas runs an
+///   injected DOM watcher (`canvas::activity_watcher_script`) that reports
+///   working/waiting/idle back over IPC into [`AppState::canvas_activity`].
+///   Here that report refines `ready` the same way — a `None` report
+///   (canvas never opened) keeps the reachability fallback. The report is
+///   only ever applied on top of `ready`, never the reverse, so a stale or
+///   spoofed report can never flip a healthy agent red/yellow here either.
 async fn refine_status(
     state: &std::sync::Arc<AppState>,
     agent_id: &str,
@@ -513,15 +517,18 @@ async fn refine_status(
     fallback: AgentActivityStatus,
 ) -> AgentActivityStatus {
     match kind {
-        AgentKind::Opencode => {}
-        AgentKind::Dsh => {
-            return match state.canvas_activity(agent_id) {
-                Some(crate::state::models::CanvasActivity::Working) => AgentActivityStatus::Working,
-                Some(crate::state::models::CanvasActivity::Waiting) => AgentActivityStatus::Waiting,
-                _ => fallback,
-            };
-        }
         AgentKind::Web => return fallback,
+        AgentKind::Dsh | AgentKind::Opencode => {}
+    }
+    // Canvas-watcher report (signed-in DOM truth). Takes precedence so a
+    // cookie-less HTTP failure can never mask a live working/waiting state.
+    let canvas_refined = match state.canvas_activity(agent_id) {
+        Some(crate::state::models::CanvasActivity::Working) => Some(AgentActivityStatus::Working),
+        Some(crate::state::models::CanvasActivity::Waiting) => Some(AgentActivityStatus::Waiting),
+        _ => None,
+    };
+    if kind == AgentKind::Dsh {
+        return canvas_refined.unwrap_or(fallback);
     }
     let client = match reqwest::Client::builder()
         .timeout(ACTIVITY_PROBE_TIMEOUT)
@@ -530,7 +537,7 @@ async fn refine_status(
         .build()
     {
         Ok(c) => c,
-        Err(_) => return fallback,
+        Err(_) => return canvas_refined.unwrap_or(fallback),
     };
 
     // Any running session beats a pending prompt: the agent is making
@@ -543,7 +550,7 @@ async fn refine_status(
     if pending.unwrap_or(0) > 0 {
         return AgentActivityStatus::Waiting;
     }
-    fallback
+    canvas_refined.unwrap_or(fallback)
 }
 
 /// Reduce an OpenCode status body to a count: the `{"data":…}` envelope

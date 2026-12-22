@@ -52,6 +52,11 @@ pub struct StatsPayload {
     pub stats: TunnelStats,
 }
 
+/// Minimum working-stretch length before a `working → idle` edge raises a
+/// "session finished" notification. Shorter turns (one-line replies) stay
+/// silent — the dot already changed color.
+const FINISH_NOTIFY_MIN_WORK: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The full section snapshot carried by a [`PersistMsg`]. Each variant is the
 /// latest whole-section state (last-write-wins — every save is a whole-section
 /// write).
@@ -193,10 +198,16 @@ pub struct AppState {
     /// Serializes agent validation against its save (unique name check).
     agents_lock: tokio::sync::Mutex<()>,
     /// Latest canvas-reported activity per agent (working/waiting/idle),
-    /// pushed by the injected DSH watcher in each agent's canvas webview.
+    /// pushed by the injected watcher in each agent's canvas webview.
     /// In-memory only: a portal restart starts cold and the watchers
     /// re-report within one poll interval of the next canvas load.
     canvas_activity: RwLock<std::collections::HashMap<String, models::CanvasActivity>>,
+    /// When each agent's current working stretch began (first `working`
+    /// report since idle). Drives the "session finished" notification:
+    /// only a `working → idle` edge after [`FINISH_NOTIFY_MIN_WORK`] is
+    /// announced, so one-line replies don't buzz. Cleared when the stretch
+    /// ends (idle, or canvas closed). In-memory only.
+    canvas_working_since: RwLock<std::collections::HashMap<String, std::time::Instant>>,
     /// Web-only proof bookkeeping for secret variables (03 §24).
     pub web_guard: crate::ops::variables::WebGuard,
     /// App settings — RAM mirror of the persisted file.
@@ -272,6 +283,7 @@ impl AppState {
             agents: RwLock::new(doc.agents),
             agents_lock: tokio::sync::Mutex::new(()),
             canvas_activity: RwLock::new(std::collections::HashMap::new()),
+            canvas_working_since: RwLock::new(std::collections::HashMap::new()),
             web_guard: Default::default(),
             settings: RwLock::new(doc.settings),
             logs,
@@ -303,6 +315,7 @@ impl AppState {
             agents: RwLock::new(Vec::new()),
             agents_lock: tokio::sync::Mutex::new(()),
             canvas_activity: RwLock::new(std::collections::HashMap::new()),
+            canvas_working_since: RwLock::new(std::collections::HashMap::new()),
             web_guard: Default::default(),
             settings: RwLock::new(AppSettings::default()),
             logs,
@@ -582,7 +595,15 @@ impl AppState {
     /// probe above only covers kinds with a cookie-less status API).
     /// Reports that do not change the state are dropped — the watcher
     /// polls, and an unchanged state must not spam the frontend.
+    ///
+    /// A `working → idle` edge that follows a working stretch of at least
+    /// [`FINISH_NOTIFY_MIN_WORK`] raises a "session finished" desktop
+    /// notification (honors the `showNotifications` setting via
+    /// `platform::notify`). `working → waiting` (a permission prompt
+    /// mid-turn) is NOT a finish — the stretch clock keeps running, so
+    /// `waiting → idle` after a long turn still counts.
     pub fn report_canvas_activity(&self, agent_id: &str, activity: models::CanvasActivity) {
+        let mut finished_name: Option<String> = None;
         let changed = match self.canvas_activity.write() {
             Ok(mut g) => {
                 let previous = g.get(agent_id).copied();
@@ -590,6 +611,33 @@ impl AppState {
                     false
                 } else {
                     g.insert(agent_id.to_string(), activity);
+                    // Working-stretch bookkeeping for the finish notify.
+                    match activity {
+                        models::CanvasActivity::Working => {
+                            if previous != Some(models::CanvasActivity::Working) {
+                                if let Ok(mut since) = self.canvas_working_since.write() {
+                                    since
+                                        .entry(agent_id.to_string())
+                                        .or_insert_with(std::time::Instant::now);
+                                }
+                            }
+                        }
+                        models::CanvasActivity::Idle => {
+                            let stretch = self
+                                .canvas_working_since
+                                .write()
+                                .ok()
+                                .and_then(|mut since| since.remove(agent_id));
+                            if let Some(started) = stretch {
+                                if started.elapsed() >= FINISH_NOTIFY_MIN_WORK {
+                                    finished_name = self.get_agent(agent_id).map(|a| a.name);
+                                }
+                            }
+                        }
+                        models::CanvasActivity::Waiting => {
+                            // Mid-turn pause: keep the stretch clock running.
+                        }
+                    }
                     true
                 }
             }
@@ -603,6 +651,10 @@ impl AppState {
                     activity,
                 },
             );
+            if let Some(name) = finished_name {
+                #[cfg(feature = "gui")]
+                crate::platform::notify::notify_agent_finished(self, &name);
+            }
         }
     }
 
@@ -620,6 +672,9 @@ impl AppState {
     /// outlive the webview that reported it.
     pub fn clear_canvas_activity(&self, agent_id: &str) {
         if let Ok(mut g) = self.canvas_activity.write() {
+            g.remove(agent_id);
+        }
+        if let Ok(mut g) = self.canvas_working_since.write() {
             g.remove(agent_id);
         }
     }

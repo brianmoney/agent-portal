@@ -253,3 +253,17 @@ pub fn notify_update_available(state: &AppState, version: &str) {
         );
     }
 }
+
+/// Notify that an agent session finished a turn (canvas watcher reported
+/// `working → idle` after a non-trivial run — see
+/// [`AppState::report_canvas_activity`](crate::state::AppState::report_canvas_activity)
+/// for the duration guard). Agent names only; never page content.
+pub fn notify_agent_finished(state: &AppState, agent_name: &str) {
+    if let Some(app) = target(state) {
+        show(
+            &app,
+            "Agent finished",
+            &format!("{agent_name} finished its turn."),
+        );
+    }
+}

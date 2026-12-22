@@ -38,32 +38,89 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 /// waiting / idle for its own agent id), never reach app commands.
 pub const ACTIVITY_REPORT_CMD: &str = "plugin:agent-activity|report";
 
-/// Build the DSH activity-watcher initialization script for one agent's
-/// canvas. Injected before any page script runs (Tauri guarantees init
-/// scripts execute before the page's own scripts, on every navigation),
-/// it polls the signed-in DSH DOM every 2s and reports state changes:
+/// Build the activity-watcher initialization script for one agent's canvas.
 ///
-/// - `waiting`: an approval / question / plan-review prompt is on screen
-///   (`[data-approval-key]`, `[data-question-key]`, `[data-plan-review-key]`
-///   — stable data attributes in DSH's client bundles, dsh-client-ui-approval /
-///   -user-questions; the conversation UI itself keys off them too).
-///   Checked first: a pending prompt beats a running turn, matching the
-///   OpenCode backend's precedence.
-/// - `working`: the composer is showing its stop affordance while a turn
-///   streams. DSH's send button swaps to a stop button labelled
-///   `input.stop` ("Stop generating", localized) — matched on that
-///   localized text plus the unlocalized `aria-label` forms, and never
-///   on disabled buttons (a disabled stop is not streaming).
+/// The agent server has no cookie-less status API (DSH binds every route to
+/// its launch-token cookie; OpenCode 401s `/api/*` without its session
+/// cookie), so the only honest signal is the signed-in agent DOM itself.
+/// Injected before any page script runs (Tauri guarantees init scripts
+/// execute before the page's own scripts, on every navigation), it polls
+/// the DOM every 2s and reports state changes over IPC:
+///
+/// - `working`: a turn is streaming (checked first — progress beats a
+///   pending prompt elsewhere, matching `ops::agents::refine_status`).
+///   - DSH: the composer stop button (`aria-label` = `input.stop`,
+///     "Stop generating", localized) enabled + visible. Verified in
+///     `dsh-client-ui-conversation` (the button is
+///     `disabled: stopAction === void 0`, so enabled ⇔ stoppable).
+///   - OpenCode: any `data-mark=busy` (session spinner / loading tab),
+///     or a tab button with `aria-busy=true`.
+/// - `waiting`: a prompt that needs the user is pending.
+///   - DSH: `[data-approval-key]` / `[data-question-key]` /
+///     `[data-plan-review-key]` (stable data attributes in DSH's client
+///     bundles, dsh-client-ui-approval / -user-questions).
+///   - OpenCode: a `data-mark=attention` tab dot (permission/form pending
+///     on an inactive session tab). `unread` (finished work) is not
+///     waiting. Verified live: with one session streaming and another
+///     pending permission, the DOM held both marks — busy must win.
 /// - `idle`: neither.
 ///
 /// Only state *changes* are reported (plus the first observation), so the
-/// channel stays quiet. Anything unexpected — no `__TAURI_INTERNALS__`
-/// (opened outside the portal), a throwing probe — is swallowed: a
-/// watcher hiccup must never break the agent page it lives in.
-fn activity_watcher_script(agent_id: &str) -> String {
+/// channel stays quiet. A rejected invoke is retried on the next tick
+/// (`LAST` is rolled back) instead of being swallowed forever — if the
+/// watcher installs before Tauri's IPC bridge exists, the first report
+/// would otherwise be lost permanently. Anything unexpected is swallowed:
+/// a watcher hiccup must never break the agent page it lives in.
+fn activity_watcher_script(agent_id: &str, kind: &AgentKind) -> String {
     // The id is a uuid we generated, but escape defensively anyway: this
     // string becomes JavaScript in an untrusted page.
     let escaped = agent_id.replace('\\', "\\\\").replace('\'', "\\'");
+    let detect = match kind {
+        AgentKind::Dsh => {
+            r#"
+  function probe() {
+    try {
+      if (document.querySelector('[data-approval-key],[data-question-key],[data-plan-review-key]')) return 'waiting';
+      var btns = document.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        var label = (b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '');
+        if (/stop generating|停止生成/i.test(label) && eff(b)) return 'working';
+      }
+      return 'idle';
+    } catch (e) { return null; }
+  }"#
+        }
+        AgentKind::Opencode => {
+            // Working beats waiting (mirrors ops::agents::refine_status):
+            // a `busy` mark anywhere means some session is streaming, even
+            // if another inactive session has a permission pending
+            // (`attention` mark). Checking attention first made the dot sit
+            // yellow while a session was thinking whenever any other
+            // session had a pending prompt. Verified live 2026-12-22:
+            // DOM held busy@spinner-dots + attention@tab-status-dot while
+            // a session streamed. (`unread` is finished-work, not waiting.)
+            r#"
+  function probe() {
+    try {
+      var marks = document.querySelectorAll('[data-mark]');
+      var waiting = false;
+      for (var i = 0; i < marks.length; i++) {
+        var m = marks[i].getAttribute('data-mark') || '';
+        if (m === 'busy') return 'working';
+        if (m === 'attention') waiting = true;
+      }
+      if (waiting) return 'waiting';
+      if (document.querySelectorAll('[aria-busy="true"]').length > 0) return 'working';
+      return 'idle';
+    } catch (e) { return null; }
+  }"#
+        }
+        AgentKind::Web => {
+            r#"
+  function probe() { return 'idle'; }"#
+        }
+    };
     format!(
         r#"(function () {{
   var AGENT_ID = '{escaped}';
@@ -75,26 +132,16 @@ fn activity_watcher_script(agent_id: &str) -> String {
     try {{ s = window.getComputedStyle(el); }} catch (e) {{ return true; }}
     return !(s.display === 'none' || s.visibility === 'hidden');
   }}
-  function probe() {{
-    try {{
-      if (document.querySelector('[data-approval-key],[data-question-key],[data-plan-review-key]')) return 'waiting';
-      var btns = document.querySelectorAll('button');
-      for (var i = 0; i < btns.length; i++) {{
-        var b = btns[i];
-        var label = (b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '');
-        if (/stop generating|Stop generating|停止生成/i.test(label) && eff(b)) return 'working';
-      }}
-      return 'idle';
-    }} catch (e) {{ return null; }}
-  }}
+{detect}
   function tick() {{
     var state = probe();
     if (state === null || state === LAST) return;
     LAST = state;
     try {{
       var invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-      if (invoke) invoke('{ACTIVITY_REPORT_CMD}', {{ agentId: AGENT_ID, state: state }}).catch(function () {{}});
-    }} catch (e) {{}}
+      if (!invoke) {{ LAST = null; return; }}
+      invoke('{ACTIVITY_REPORT_CMD}', {{ agentId: AGENT_ID, state: state }}).catch(function () {{ LAST = null; }});
+    }} catch (e) {{ LAST = null; }}
   }}
   tick();
   setInterval(tick, 2000);
@@ -111,7 +158,7 @@ fn activity_watcher_script(agent_id: &str) -> String {
 /// dropped with `Ok(())`: untrusted page content gets no error oracle
 /// and no reach into app commands (see [`ACTIVITY_REPORT_CMD`]).
 #[tauri::command]
-fn report_activity(
+fn report(
     webview: tauri::Webview,
     app_state: tauri::State<'_, Arc<AppState>>,
     agent_id: String,
@@ -132,13 +179,24 @@ fn report_activity(
         );
         return;
     }
-    // …for an agent that still exists and is a DSH agent. A report for a
-    // deleted agent (its canvas is being torn down) is dropped, never
-    // resurrected into the activity map.
+    // …for an agent that still exists and is a DSH or OpenCode agent (the
+    // kinds with a DOM watcher). A report for a deleted agent (its canvas
+    // is being torn down) is dropped, never resurrected into the map.
     match app_state.get_agent(&agent_id) {
-        Some(agent) if agent.kind == AgentKind::Dsh => {}
-        _ => return,
+        Some(agent) if agent.kind == AgentKind::Dsh || agent.kind == AgentKind::Opencode => {}
+        other => {
+            tracing::warn!(
+                agent_id = %agent_id,
+                kind = ?other.map(|a| a.kind),
+                "canvas: activity report dropped (agent missing or unsupported kind)"
+            );
+            return;
+        }
     }
+    // INFO (not DEBUG): the Activity log's default filter hides DEBUG, and
+    // this line is the only proof the watcher channel works end to end.
+    // The watcher only reports state *changes*, so volume stays tiny.
+    tracing::info!(agent_id = %agent_id, state = ?activity, "canvas: activity report");
     app_state.report_canvas_activity(&agent_id, activity);
 }
 
@@ -147,8 +205,13 @@ fn report_activity(
 /// canvas webview, see [`grant_activity_capability`]). Registered in
 /// `lib.rs` alongside the other plugins.
 pub fn activity_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry, ()> {
+    // The command MUST be named `report`: JS invokes
+    // `plugin:agent-activity|report` and Tauri matches the part after `|`
+    // against the registered fn name. (`report_activity` here rejected
+    // every watcher invoke with "Command report not found" — the reason
+    // no working/waiting dot ever appeared.)
     tauri::plugin::Builder::new("agent-activity")
-        .invoke_handler(tauri::generate_handler![report_activity])
+        .invoke_handler(tauri::generate_handler![report])
         .build()
 }
 
@@ -460,21 +523,22 @@ pub async fn canvas_open(
 
     hide_other_canvases(&app, &label);
     let nav_label = label.clone();
-    // DSH activity watcher: only for DSH agents (the only kind with no
-    // cookie-less status API — see activity_watcher_script). Injected
+    // Activity watcher for the kinds with no cookie-less status API:
+    // DSH (every route behind its launch-token cookie) and OpenCode
+    // (`/api/*` 401s without a session cookie — verified live). Injected
     // before the page's own scripts on every load/navigation, including
     // pairing-link navigations (a navigated webview keeps its builder
     // init scripts), so the signed-in DOM is observed from the first paint.
-    let watcher = if state
-        .get_agent(&agent_id)
-        .is_some_and(|agent| agent.kind == AgentKind::Dsh)
-    {
-        Some(activity_watcher_script(&agent_id))
-    } else {
-        None
+    let agent_kind = state.get_agent(&agent_id).map(|agent| agent.kind);
+    let watcher = match agent_kind {
+        Some(kind @ (AgentKind::Dsh | AgentKind::Opencode)) => {
+            Some(activity_watcher_script(&agent_id, &kind))
+        }
+        _ => None,
     };
     if watcher.is_some() {
         grant_activity_capability(&app, &label, &parsed);
+        tracing::info!(label = %label, "canvas: activity watcher + capability granted");
     }
     window
         .add_child(

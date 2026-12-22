@@ -34,8 +34,10 @@ import {
   agentDot,
   agentLaunchState,
   applyCanvasActivity,
+  canvasActivityState,
   launchingAgentIds,
   loadedAgentIds,
+  refreshAgentActivity,
   runAgent,
   setCanvasBounds,
   switchToLoadedAgent,
@@ -276,9 +278,24 @@ describe("applyCanvasActivity", () => {
     expect(get(agentActivity)[agentA.id]?.status).toBe("unreachable");
   });
 
-  it("ignores reports for agents with no probed entry yet", () => {
+  it("remembers reports for agents with no probed entry yet (no drop)", () => {
     agentActivity.set({});
     applyCanvasActivity({ agentId: agentA.id, activity: "working" });
+    // No probed entry to refine yet, but the report is remembered so the
+    // next probe merge applies it instead of losing the event.
     expect(get(agentActivity)).toEqual({});
+    expect(get(canvasActivityState)[agentA.id]).toBe("working");
+  });
+
+  it("the probed poll merge preserves a live canvas refinement", async () => {
+    // Canvas says working; the next 5s probe returns plain ready (the
+    // cookie-less probe cannot see session state) — the dot must stay
+    // working, not flicker back to steady green.
+    applyCanvasActivity({ agentId: agentA.id, activity: "working" });
+    getAgentActivity.mockResolvedValue([
+      { agentId: agentA.id, status: "ready", httpStatus: 200, error: null },
+    ]);
+    await refreshAgentActivity();
+    expect(get(agentActivity)[agentA.id]?.status).toBe("working");
   });
 });
