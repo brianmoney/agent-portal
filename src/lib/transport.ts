@@ -56,6 +56,7 @@ const WS_OPEN = 1;
 const ERROR_KINDS: ReadonlySet<string> = new Set<AppErrorKind>([
   "ssh",
   "connection",
+  "portInUse",
   "notFound",
   "invalidInput",
   "config",
@@ -172,7 +173,7 @@ async function httpInvoke<T>(command: string, args?: InvokeArgs): Promise<T> {
       body: JSON.stringify(args ?? {}),
     });
   } catch {
-    throw appError("io", "Can't reach the Tunnel Pilot server");
+    throw appError("io", "Can't reach the Agent Portal server");
   }
   if (!res.ok) {
     const err = await readError(res);

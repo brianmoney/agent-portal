@@ -206,6 +206,7 @@ pub async fn import(
         forwards,
         groups: Vec::new(),
         variables: Vec::new(),
+        agents: Vec::new(),
         settings,
     };
     store.write_document(&doc).await?;

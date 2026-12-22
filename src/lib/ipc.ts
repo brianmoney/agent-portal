@@ -13,8 +13,13 @@
 
 import { invoke } from "./transport";
 import type {
+  AgentActivityView,
+  AgentConfig,
+  AgentInput,
+  AgentLaunch,
   AppSettings,
   AppSnapshot,
+  CanvasBounds,
   CliShimStatus,
   ForwardConfig,
   ForwardInput,
@@ -224,3 +229,66 @@ export const installCliShim = (target?: ShimTarget): Promise<CliShimStatus> =>
 
 export const uninstallCliShim = (): Promise<CliShimStatus> =>
   invoke("uninstall_cli_shim");
+
+// --- Canvas host (desktop-only spike; not available in web mode) ---
+
+/** Open (or show) an agent's canvas; an already-loaded canvas is not reloaded. */
+export const canvasOpen = (
+  agentId: string,
+  url: string,
+  bounds: CanvasBounds,
+): Promise<void> => invoke("canvas_open", { agentId, url, ...bounds });
+
+export const canvasSetBounds = (
+  agentId: string,
+  bounds: CanvasBounds,
+): Promise<void> =>
+  invoke("canvas_set_bounds", {
+    agentId,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+  });
+
+export const canvasNavigate = (agentId: string, url: string): Promise<void> =>
+  invoke("canvas_navigate", { agentId, url });
+
+export const canvasClose = (agentId: string): Promise<void> =>
+  invoke("canvas_close", { agentId });
+
+/** Hide all agent canvases without destroying them (kept loaded). */
+export const canvasHideAll = (): Promise<void> => invoke("canvas_hide_all");
+
+/** Destroy every agent canvas webview. */
+export const canvasCloseAll = (): Promise<void> => invoke("canvas_close_all");
+
+// --- Agents launcher (fork extension; PLAN.md §4) ---
+
+export const listAgents = (): Promise<AgentConfig[]> => invoke("list_agents");
+
+export const createAgent = (input: AgentInput): Promise<AgentConfig> =>
+  invoke("create_agent", { input });
+
+export const updateAgent = (
+  id: string,
+  input: AgentInput,
+): Promise<AgentConfig> => invoke("update_agent", { id, input });
+
+export const deleteAgent = (id: string): Promise<void> =>
+  invoke("delete_agent", { id });
+
+/** Connect the agent's tunnel (if any), wait, then probe its health path. */
+export const prepareAgent = (id: string): Promise<AgentLaunch> =>
+  invoke("prepare_agent", { id });
+
+/** Open a loopback agent URL in the OS default browser. */
+export const openAgentUrl = (url: string): Promise<void> =>
+  invoke("open_agent_url", { url });
+
+/**
+ * Passive activity for the sidebar dots: probes direct / connected-forward
+ * agents with a short timeout and never connects a tunnel or saves anything.
+ */
+export const getAgentActivity = (): Promise<AgentActivityView[]> =>
+  invoke("get_agent_activity");

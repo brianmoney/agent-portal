@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Tunnel Pilot",
-  "version": "2.5.0",
-  "identifier": "com.kalfian.tunnelpilot",
+  "productName": "Agent Portal",
+  "version": "2.6.0",
+  "identifier": "com.brianmoney.agentportal",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Tunnel Pilot",
+        "title": "Agent Portal",
         "dragDropEnabled": false,
         "width": 860,
         "height": 640,
@@ -34,9 +34,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUwQTNCRUM3NkQ2MjlCMjAKUldRZ20ySnR4NzZqNFBrUExZc2ZncW80bjBQalVVVFpOdlNEWm5IbFZVMFZ0OHNJSGhYOEZBd3cK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlEODUxQzZFNkU1ODJEQkIKUldTN0xWaHViaHlGblk5d256TnR1WURXMFZCQlhzSEUxUXV5Si9GL01ORlhnbWtZRUVUQ21aQTQK",
       "endpoints": [
-        "https://github.com/kalfian/tunnel-pilot/releases/latest/download/latest.json"
+        "https://github.com/brianmoney/agent-portal/releases/latest/download/latest.json"
       ]
     }
   },
@@ -45,10 +45,10 @@
     "createUpdaterArtifacts": true,
     "targets": ["app", "dmg", "nsis", "appimage", "deb", "rpm"],
     "category": "DeveloperTool",
-    "publisher": "Kalfian",
-    "copyright": "Copyright © 2026 Kalfian. MIT License.",
-    "shortDescription": "SSH local port forwarding manager",
-    "longDescription": "Tunnel Pilot manages SSH local port forwards from the system tray — configure once, toggle from the menu bar / tray. Cross-platform (macOS, Windows, Linux).",
+    "publisher": "Brian Money",
+    "copyright": "Based on Tunnel Pilot, Copyright © 2026 Kalfian (MIT). Fork modifications by Brian Money.",
+    "shortDescription": "Agent launcher and SSH tunnel canvas",
+    "longDescription": "Agent Portal is a desktop launcher for HTTP-reachable AI agents (DSH, OpenCode, web agents). It brings up the SSH port forward each agent needs and shows the selected agent in an in-app web canvas. Built on Tunnel Pilot.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

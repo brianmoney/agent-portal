@@ -343,8 +343,15 @@ async fn supervise(
                 // Nor is a failed FIRST dial of a forward that sends a secret
                 // variable: with no pinned key, an unattended retry would trust
                 // whatever answers next (spec 03 §24) — the user retries.
-                let fatal = matches!(e, AppError::HostKeyMismatch(_) | AppError::InvalidInput(_))
-                    || crate::ops::variables::sends_secret_unpinned(&state, &cfg);
+                // A local port already held by another tunnel/app is not
+                // transient either: park in `error` immediately instead of
+                // burning three retries against the same conflict.
+                let fatal = matches!(
+                    e,
+                    AppError::HostKeyMismatch(_)
+                        | AppError::InvalidInput(_)
+                        | AppError::PortInUse(_)
+                ) || crate::ops::variables::sends_secret_unpinned(&state, &cfg);
                 match handle_teardown(
                     TeardownCtx {
                         state: &state,
@@ -539,8 +546,9 @@ async fn bind_local(addr: &str) -> Result<TcpListener, AppError> {
             Err(e) => return Err(AppError::Connection(format!("bind {addr} failed: {e}"))),
         }
     }
-    Err(AppError::Connection(format!(
-        "local port {addr} in use after {BIND_RETRIES} attempts: {}",
+    Err(AppError::PortInUse(format!(
+        "{addr} is already in use after {BIND_RETRIES} attempts — another tunnel or app \
+         owns it; close that or choose a different local port ({})",
         last.map(|e| e.to_string()).unwrap_or_default()
     )))
 }

@@ -37,6 +37,8 @@ pub mod web;
 // updater. `--no-default-features` builds the CLI-only binary without them
 // (spec 03 §21).
 #[cfg(feature = "gui")]
+pub mod canvas;
+#[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]
 pub mod tray;
@@ -77,6 +79,14 @@ fn launched_from_autostart() -> bool {
 /// boots straight into the tray.
 #[cfg(feature = "gui")]
 pub fn run() {
+    // Start logging before building Tauri: configured windows are created
+    // during Tauri's setup, BEFORE our `.setup` hook runs, so a window/webview
+    // creation failure would otherwise happen with no subscriber installed and
+    // vanish silently (leaving a hidden process with no window).
+    let boot_logs = crate::logging::ensure_log_buffer();
+    crate::logging::init_tracing();
+    tracing::info!("Agent Portal v{} starting", env!("CARGO_PKG_VERSION"));
+    let _ = boot_logs;
     tauri::Builder::default()
         // single-instance MUST be registered first (spec 02 §8/§11). On a second
         // launch its callback runs in the already-running instance and re-shows +
@@ -88,10 +98,14 @@ pub fn run() {
         // The `--minimized` arg is baked into the OS autostart registration, so a
         // login-triggered launch carries it in argv while a normal user launch
         // does not — that's how boot decides to show vs stay hidden (spec 03 §12).
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![AUTOSTART_ARG]),
-        ))
+        // A distinct app name keeps this fork's autostart entry separate from
+        // the installed Tunnel Pilot's.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("Agent Portal")
+                .arg(AUTOSTART_ARG)
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         // Self-updater (spec 03 §16). Endpoints + the minisign public key live in
         // `tauri.conf.json` (`plugins.updater`); the private key is a CI secret
@@ -161,6 +175,21 @@ pub fn run() {
             crate::commands::cli_shim::cli_shim_status,
             crate::commands::cli_shim::install_cli_shim,
             crate::commands::cli_shim::uninstall_cli_shim,
+            // Canvas host (spike, desktop-only)
+            crate::canvas::canvas_open,
+            crate::canvas::canvas_set_bounds,
+            crate::canvas::canvas_navigate,
+            crate::canvas::canvas_close,
+            crate::canvas::canvas_hide_all,
+            crate::canvas::canvas_close_all,
+            // Agents launcher (fork extension, M1)
+            crate::commands::agents::list_agents,
+            crate::commands::agents::create_agent,
+            crate::commands::agents::update_agent,
+            crate::commands::agents::delete_agent,
+            crate::commands::agents::prepare_agent,
+            crate::commands::agents::open_agent_url,
+            crate::commands::agents::get_agent_activity,
         ])
         .setup(|app| {
             // The log ring buffer must exist BEFORE tracing init so the layer
@@ -168,10 +197,10 @@ pub fn run() {
             // the `get_logs` command reads exactly what the layer writes (spec
             // 03 §18). The app handle is attached inside `new_hydrated` so
             // appends start emitting `log://line`.
-            let logs = Arc::new(crate::state::log_buffer::LogBuffer::new());
-            crate::logging::set_log_buffer(logs.clone());
-            crate::logging::init_tracing();
-            tracing::info!("Tunnel Pilot v{} starting", env!("CARGO_PKG_VERSION"));
+            // Logging is already initialised at the top of `run()` (before
+            // Tauri creates configured windows); reuse the same process-global
+            // log buffer and share it with `AppState`.
+            let logs = crate::logging::ensure_log_buffer();
 
             // Persistence + credentials live in the single canonical v2 config
             // dir (`app_config_dir`, F2 — spec 03 §7). The keychain-fallback

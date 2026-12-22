@@ -46,6 +46,8 @@
     onEdit: () => void;
     onDelete: () => void;
     onViewLog: () => void;
+    /** Create an agent launcher entry from this forward (fork; M1). */
+    onCreateAgent?: () => void;
     /** Open the "trust the new host key" confirm (owned by the view). */
     onTrustHostKey?: () => void;
     /** Arrow-key selection move (delegated to the list). */
@@ -68,6 +70,7 @@
     onEdit,
     onDelete,
     onViewLog,
+    onCreateAgent,
     onTrustHostKey,
     onNav,
     onReorder,
@@ -191,6 +194,15 @@
       run: () => void copyCommand(),
     },
     { label: "Edit", icon: "pencil", run: onEdit },
+    ...(onCreateAgent
+      ? [
+          {
+            label: "Create agent…",
+            icon: "monitor" as const,
+            run: onCreateAgent,
+          },
+        ]
+      : []),
     { label: "Duplicate", icon: "files", run: () => void duplicate() },
     { label: "Assign group", icon: "folder", submenu: assignSubmenu },
     { label: "Delete", icon: "trash", danger: true, run: onDelete },
@@ -326,8 +338,8 @@
         <p class="hk-desc">
           {#if mismatch.source === "knownHosts"}
             <span class="mono">{hostPort}</span> presented a key that conflicts
-            with your <span class="mono">~/.ssh/known_hosts</span>, which Tunnel
-            Pilot never modifies. It won't connect until you review the key.
+            with your <span class="mono">~/.ssh/known_hosts</span>, which Agent
+            Portal never modifies. It won't connect until you review the key.
           {:else}
             <span class="mono">{hostPort}</span> presented a different key than the
             one pinned for this tunnel. It won't connect until you review the key.

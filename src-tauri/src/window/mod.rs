@@ -31,6 +31,40 @@ use crate::state::AppState;
 /// The main window label (matches `tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
 
+/// A native Windows message box + immediate exit for an unrecoverable startup
+/// failure (the window/webview could not be created). Without exiting, the
+/// process would keep running without a UI and keep the WebView2 profile
+/// locked, so every later launch would fail the same way.
+#[cfg(target_os = "windows")]
+fn startup_failure(message: &str) -> ! {
+    // Leave the full diagnostic on disk too, so it can be read after the
+    // message box is dismissed (the process exits right after OK).
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let path = std::path::PathBuf::from(local)
+            .join("com.brianmoney.agentportal")
+            .join("startup-error.log");
+        let _ = std::fs::write(path, message);
+    }
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+    let text: Vec<u16> = std::ffi::OsStr::new(message)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = std::ffi::OsStr::new("Agent Portal")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        // MB_OK (0) | MB_ICONERROR (0x10) | MB_SETFOREGROUND (0x10000)
+        MessageBoxW(0, text.as_ptr(), caption.as_ptr(), 0x10 | 0x10000);
+    }
+    std::process::exit(1);
+}
+
 /// Show + focus the main window, apply dock visibility per `showInDock`, and
 /// notify the frontend so it rehydrates (AGENTS §5 "app_hydrate on show/boot").
 ///
@@ -49,8 +83,75 @@ pub fn show_window(app: &AppHandle) {
     let show_in_dock = state_show_in_dock(app);
     crate::platform::dock::apply_dock_policy(app, true, show_in_dock);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = window.show();
-        let _ = window.set_focus();
+        #[cfg(target_os = "windows")]
+        let hwnd = match window.hwnd() {
+            Ok(h) => h.0 as isize,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "main window native handle unavailable; WebView2 failed to create the window"
+                );
+                let detail = crate::logging::ensure_log_buffer()
+                    .snapshot()
+                    .into_iter()
+                    .find(|entry| {
+                        entry.level == crate::state::models::LogLevel::Error
+                            && entry.message.contains("failed to create webview")
+                    })
+                    .map(|entry| entry.message);
+                let detail = detail
+                    .map(|text| format!("\n\nWebView2 detail:\n{text}"))
+                    .unwrap_or_default();
+                let message = format!(
+                    "Agent Portal could not open its window because WebView2 could not use its profile.\
+                     {detail}\n\n\
+                     The built executable may be running at Low integrity (a Low mandatory label on \
+                     the workspace/build folder); a Low-integrity process cannot use the WebView2 \
+                     profile. Fix it in Windows PowerShell from the repo root:\n\n    \
+                     icacls .\\src-tauri\\target\\debug\\agent-portal.exe /setintegritylevel Medium\n    \
+                     icacls . /setintegritylevel \"(OI)(CI)Medium\"\n\n\
+                     Then relaunch. If the label is already Medium, check for a stale \
+                     agent-portal.exe / msedgewebview2.exe using the Agent Portal profile, or a \
+                     corrupt profile: rename %LOCALAPPDATA%\\com.brianmoney.agentportal\\EBWebView \
+                     to EBWebView.backup and launch again (sign-ins will be needed).\n\n\
+                     For a dev run, launch from a non-elevated PowerShell."
+                );
+                // Leave the diagnostic in the app config dir so it can be read
+                // if the message box cannot be copied.
+                if let Ok(dir) = app.path().app_config_dir() {
+                    let _ = std::fs::write(dir.join("startup-error.log"), &message);
+                }
+                startup_failure(&message);
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let hwnd = 0isize;
+        let visible_before = window.is_visible().unwrap_or(false);
+        let show_result = window.show();
+        let focus_result = window.set_focus();
+        let visible_after = window.is_visible().unwrap_or(false);
+        tracing::info!(
+            label = window.label(),
+            hwnd,
+            visible_before,
+            visible_after,
+            show_ok = show_result.is_ok(),
+            focus_ok = focus_result.is_ok(),
+            "main window show attempted"
+        );
+        if let Err(e) = show_result {
+            tracing::error!(error = %e, "failed to show main window");
+        }
+        if let Err(e) = focus_result {
+            tracing::error!(error = %e, "failed to focus main window");
+        }
+        // Agent Portal: the launcher window is the primary UI, so keep it in
+        // the taskbar on Windows/Linux even though upstream defaults to a
+        // tray-only app (`showInDock: false`) that hides the taskbar entry.
+        #[cfg(not(target_os = "macos"))]
+        if let Err(e) = window.set_skip_taskbar(false) {
+            tracing::error!(error = %e, "failed to show main window in taskbar");
+        }
     } else {
         tracing::warn!("main window not found; cannot show");
     }

@@ -25,8 +25,8 @@ use crate::error::AppError;
 use crate::events;
 use crate::state::log_buffer::LogBuffer;
 use crate::state::models::{
-    AppSettings, AppSnapshot, ForwardConfig, ForwardStatus, HostKeyMismatch, TunnelGroup, TunnelId,
-    TunnelStats, UpdateStatus, Variable,
+    AgentConfig, AppSettings, AppSnapshot, ForwardConfig, ForwardStatus, HostKeyMismatch,
+    TunnelGroup, TunnelId, TunnelStats, UpdateStatus, Variable,
 };
 use crate::state::tunnel_registry::TunnelRegistry;
 use crate::storage::config_file::{ConfigDocument, ConfigStore};
@@ -60,6 +60,7 @@ enum Section {
     Settings(AppSettings),
     Groups(Vec<TunnelGroup>),
     Variables(Vec<Variable>),
+    Agents(Vec<AgentConfig>),
 }
 
 /// A pending persistence request for the single ordered writer. `ack` (when
@@ -117,12 +118,14 @@ async fn persist_writer_loop(store: Arc<ConfigStore>, mut rx: mpsc::UnboundedRec
         let mut settings: Pending<AppSettings> = Pending::default();
         let mut groups: Pending<Vec<TunnelGroup>> = Pending::default();
         let mut variables: Pending<Vec<Variable>> = Pending::default();
+        let mut agents: Pending<Vec<AgentConfig>> = Pending::default();
 
         let mut accept = |msg: PersistMsg| match msg.section {
             Section::Forwards(v) => forwards.accept(v, msg.ack),
             Section::Settings(v) => settings.accept(v, msg.ack),
             Section::Groups(v) => groups.accept(v, msg.ack),
             Section::Variables(v) => variables.accept(v, msg.ack),
+            Section::Agents(v) => agents.accept(v, msg.ack),
         };
         accept(first);
         // Drain anything already queued, keeping only the newest per section.
@@ -158,6 +161,13 @@ async fn persist_writer_loop(store: Arc<ConfigStore>, mut rx: mpsc::UnboundedRec
             }
             variables.resolve(&result);
         }
+        if let Some(v) = agents.payload.take() {
+            let result = store.save_agents(v).await;
+            if let Err(e) = &result {
+                tracing::error!(error = %e, "failed to persist agents");
+            }
+            agents.resolve(&result);
+        }
     }
 }
 
@@ -178,6 +188,10 @@ pub struct AppState {
     /// variable exists / is unused / the name is free") still holds when the
     /// change it guards is applied (spec 03 §24).
     variables_lock: tokio::sync::Mutex<()>,
+    /// Agents — RAM mirror of the persisted launcher entries (PLAN.md §4).
+    agents: RwLock<Vec<AgentConfig>>,
+    /// Serializes agent validation against its save (unique name check).
+    agents_lock: tokio::sync::Mutex<()>,
     /// Web-only proof bookkeeping for secret variables (03 §24).
     pub web_guard: crate::ops::variables::WebGuard,
     /// App settings — RAM mirror of the persisted file.
@@ -250,6 +264,8 @@ impl AppState {
             groups: RwLock::new(doc.groups),
             variables: RwLock::new(doc.variables),
             variables_lock: tokio::sync::Mutex::new(()),
+            agents: RwLock::new(doc.agents),
+            agents_lock: tokio::sync::Mutex::new(()),
             web_guard: Default::default(),
             settings: RwLock::new(doc.settings),
             logs,
@@ -278,6 +294,8 @@ impl AppState {
             groups: RwLock::new(Vec::new()),
             variables: RwLock::new(Vec::new()),
             variables_lock: tokio::sync::Mutex::new(()),
+            agents: RwLock::new(Vec::new()),
+            agents_lock: tokio::sync::Mutex::new(()),
             web_guard: Default::default(),
             settings: RwLock::new(AppSettings::default()),
             logs,
@@ -449,6 +467,46 @@ impl AppState {
         }
     }
 
+    /// Snapshot of all agent launcher entries.
+    pub fn agents_snapshot(&self) -> Vec<AgentConfig> {
+        self.agents.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// One agent by id.
+    pub fn get_agent(&self, id: &str) -> Option<AgentConfig> {
+        self.agents
+            .read()
+            .ok()
+            .and_then(|g| g.iter().find(|a| a.id == id).cloned())
+    }
+
+    /// Insert or replace an agent in the RAM mirror. RAM-only (pair with
+    /// [`persist_agents`](Self::persist_agents)).
+    pub fn upsert_agent(&self, agent: AgentConfig) {
+        if let Ok(mut g) = self.agents.write() {
+            match g.iter_mut().find(|a| a.id == agent.id) {
+                Some(existing) => *existing = agent,
+                None => g.push(agent),
+            }
+        }
+    }
+
+    /// Remove an agent by id from the RAM mirror. Returns whether it existed.
+    pub fn remove_agent(&self, id: &str) -> bool {
+        if let Ok(mut g) = self.agents.write() {
+            let before = g.len();
+            g.retain(|a| a.id != id);
+            g.len() != before
+        } else {
+            false
+        }
+    }
+
+    /// Hold while checking and applying an agent change (unique name check).
+    pub async fn lock_agents(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.agents_lock.lock().await
+    }
+
     /// Current settings.
     pub fn settings_snapshot(&self) -> AppSettings {
         self.settings.read().map(|g| g.clone()).unwrap_or_default()
@@ -481,6 +539,7 @@ impl AppState {
             forwards: self.configs_snapshot(),
             groups: self.groups_snapshot(),
             variables: self.variables_snapshot(),
+            agents: self.agents_snapshot(),
             settings: self.settings_snapshot(),
             logs: self.logs.snapshot(),
             runtimes: self.registry.all_runtimes(),
@@ -504,6 +563,11 @@ impl AppState {
     /// Emit `variables://changed` with the current list (no secret values).
     pub fn emit_variables_changed(&self) {
         self.emit(events::VARIABLES_CHANGED, self.variables_snapshot());
+    }
+
+    /// Emit `agents://changed` with the current agent list.
+    pub fn emit_agents_changed(&self) {
+        self.emit(events::AGENTS_CHANGED, self.agents_snapshot());
     }
 
     /// Emit `settings://changed` with the current settings.
@@ -631,6 +695,12 @@ impl AppState {
     /// Persist the current variables list and await the outcome (F37).
     pub async fn persist_variables(&self) -> Result<(), AppError> {
         self.persist_section(Section::Variables(self.variables_snapshot()))
+            .await
+    }
+
+    /// Persist the current agent list and await the outcome (F37).
+    pub async fn persist_agents(&self) -> Result<(), AppError> {
+        self.persist_section(Section::Agents(self.agents_snapshot()))
             .await
     }
 

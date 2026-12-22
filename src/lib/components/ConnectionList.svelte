@@ -41,6 +41,8 @@
     onViewLog: () => void;
     /** A row asked to trust its changed host key (opens the view's confirm). */
     onTrustHostKey?: (forward: ForwardConfig) => void;
+    /** A row asked to create an agent launcher entry (opens the Agents view). */
+    onCreateAgent?: (forward: ForwardConfig) => void;
     /** Rename/recolor a group (opens the group form). */
     onEditGroup: (group: TunnelGroup) => void;
     /** Delete a group (tunnels fall back to Ungrouped). */
@@ -63,6 +65,7 @@
     onDelete,
     onViewLog,
     onTrustHostKey,
+    onCreateAgent,
     onEditGroup,
     onDeleteGroup,
   }: Props = $props();
@@ -391,6 +394,7 @@
                 onEdit={() => onEdit(forward)}
                 onDelete={() => onDelete(forward)}
                 {onViewLog}
+                onCreateAgent={() => onCreateAgent?.(forward)}
                 onTrustHostKey={() => onTrustHostKey?.(forward)}
                 onNav={(dir) => navFrom(forward.id, dir)}
                 onReorder={(dir) => keyboardReorder(forward.id, dir)}

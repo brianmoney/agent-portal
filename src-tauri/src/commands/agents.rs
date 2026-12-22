@@ -1,0 +1,72 @@
+//! Agent launcher commands (PLAN.md §4, M1): list/create/update/delete and
+//! `prepare_agent` (bring its tunnel up, wait, probe). Thin Tauri wrappers over
+//! the Tauri-free service functions in [`crate::ops::agents`].
+
+use std::sync::Arc;
+
+use tauri::State;
+
+use crate::error::AppError;
+use crate::ops::agents as ops;
+use crate::state::models::{AgentActivityView, AgentConfig, AgentInput, AgentLaunch};
+use crate::state::AppState;
+
+/// `list_agents` — all saved agent launcher entries.
+#[tauri::command]
+pub fn list_agents(state: State<'_, Arc<AppState>>) -> Vec<AgentConfig> {
+    state.agents_snapshot()
+}
+
+/// `create_agent` — validate, append with a fresh id, persist.
+#[tauri::command]
+pub async fn create_agent(
+    state: State<'_, Arc<AppState>>,
+    input: AgentInput,
+) -> Result<AgentConfig, AppError> {
+    ops::create(state.inner(), input).await
+}
+
+/// `update_agent` — validate, replace preserving the id, persist.
+#[tauri::command]
+pub async fn update_agent(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    input: AgentInput,
+) -> Result<AgentConfig, AppError> {
+    ops::update(state.inner(), id, input).await
+}
+
+/// `delete_agent` — remove the launcher entry and persist.
+#[tauri::command]
+pub async fn delete_agent(state: State<'_, Arc<AppState>>, id: String) -> Result<(), AppError> {
+    ops::delete(state.inner(), &id).await
+}
+
+/// `prepare_agent` — connect its forward (if any), wait for the tunnel, then
+/// probe the agent's health path. Returns a stage-specific result.
+#[tauri::command]
+pub async fn prepare_agent(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<AgentLaunch, AppError> {
+    ops::prepare(state.inner(), &id).await
+}
+
+/// `open_agent_url` — open an http(s) agent URL (loopback or tailnet host, or
+/// a pasted pairing link) in the OS default browser. Same validation as the
+/// canvas: never opens a non-http(s) or credential-bearing URL.
+#[tauri::command]
+pub fn open_agent_url(url: String) -> Result<(), AppError> {
+    let parsed = crate::canvas::parse_agent_url(&url)?;
+    crate::platform::browser::open_url(parsed.as_str())
+}
+
+/// `get_agent_activity` — passive per-agent activity for the sidebar dots.
+/// Never connects tunnels; connected/direct agents are probed with a short
+/// timeout. Use every few seconds; cheap and read-only.
+#[tauri::command]
+pub async fn get_agent_activity(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<AgentActivityView>, AppError> {
+    Ok(ops::activity(state.inner()).await)
+}

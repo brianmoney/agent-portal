@@ -179,7 +179,7 @@ describe("ConnectionRow", () => {
     it("explains a known_hosts conflict without a pinned fingerprint", () => {
       renderMismatch({ ...PINNED, expected: null, source: "knownHosts" });
       expect(screen.getByRole("alert")).toHaveTextContent(
-        /conflicts with your ~\/\.ssh\/known_hosts, which Tunnel Pilot never modifies/i,
+        /conflicts with your ~\/\.ssh\/known_hosts, which Agent Portal never modifies/i,
       );
       expect(screen.getByText("known_hosts entry")).toBeInTheDocument();
       expect(

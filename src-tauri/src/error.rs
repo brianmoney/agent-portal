@@ -27,6 +27,11 @@ pub enum AppError {
     #[error("connection error: {0}")]
     Connection(String),
 
+    /// A local-forward port is already occupied. Parked rather than auto-retried:
+    /// another tunnel or app owns the port, so reconnecting cannot fix it.
+    #[error("local port in use: {0}")]
+    PortInUse(String),
+
     /// A referenced entity (forward, group) does not exist.
     #[error("not found: {0}")]
     NotFound(String),

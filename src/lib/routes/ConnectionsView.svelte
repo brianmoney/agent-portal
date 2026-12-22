@@ -23,6 +23,7 @@
   import { paletteOpen } from "../stores/palette";
   import { pendingForm, pendingDelete } from "../stores/commands";
   import { pushToast } from "../ui/toast";
+  import { agents, agentDraft } from "../stores/agents";
   import ConnectionList from "../components/ConnectionList.svelte";
   import TagFilterBar from "../components/TagFilterBar.svelte";
   import ForwardForm from "../components/ForwardForm.svelte";
@@ -235,6 +236,11 @@
       ? $forwards.filter((f) => f.groupId === groupDeleteTarget!.id).length
       : 0,
   );
+  const groupAgentCount = $derived(
+    groupDeleteTarget
+      ? $agents.filter((a) => a.groupId === groupDeleteTarget!.id).length
+      : 0,
+  );
 
   function isTypingTarget(el: EventTarget | null): boolean {
     const node = el as HTMLElement | null;
@@ -418,6 +424,17 @@
           onEdit={(f) => (form = { mode: "edit", forward: f })}
           onDelete={(f) => (confirmTarget = f)}
           onViewLog={() => activeView.set("activity")}
+          onCreateAgent={(f) => {
+            agentDraft.set({
+              name: f.name,
+              kind: "web",
+              groupId: f.groupId ?? "",
+              forwardId: f.id,
+              url: `http://127.0.0.1:${f.localPort}/`,
+              healthPath: "/",
+            });
+            activeView.set("agents");
+          }}
           onTrustHostKey={(f) => (trustId = f.id)}
           onEditGroup={(g) => (groupForm = { mode: "edit", group: g })}
           onDeleteGroup={(g) => (groupDeleteTarget = g)}
@@ -483,10 +500,20 @@
   >
     <p class="dlg-body">
       <strong>{groupDeleteTarget.name}</strong> will be removed.
-      {#if groupMemberCount > 0}
-        Its {groupMemberCount}
-        {groupMemberCount === 1 ? "tunnel" : "tunnels"} will move to Ungrouped — nothing
-        is deleted.
+      {#if groupMemberCount + groupAgentCount > 0}
+        {#if groupMemberCount > 0}
+          Its {groupMemberCount}
+          {groupMemberCount === 1
+            ? "tunnel"
+            : "tunnels"}{#if groupAgentCount > 0}
+            and {groupAgentCount}
+            {groupAgentCount === 1 ? "agent" : "agents"}{/if} will move to Ungrouped
+          — nothing is deleted.
+        {:else}
+          Its {groupAgentCount}
+          {groupAgentCount === 1 ? "agent" : "agents"} will move to Ungrouped — nothing
+          is deleted.
+        {/if}
       {:else}
         This group is empty.
       {/if}

@@ -1,12 +1,14 @@
 [package]
-name = "tunnel-pilot"
-version = "2.5.0"
-description = "Cross-platform SSH local port forwarding manager"
-authors = ["Kalfian"]
+name = "agent-portal"
+version = "2.6.0"
+description = "Agent Portal: desktop launcher and web canvas for localhost-bound AI agents"
+authors = ["Kalfian (Tunnel Pilot); Brian Money (Agent Portal)"]
 edition = "2021"
 rust-version = "1.77"
 # `pnpm tauri build|dev` and a bare `cargo run` mean the desktop app.
-default-run = "tunnel-pilot"
+# The fork's own package name keeps the OS process, autostart entry and
+# credential service distinct from the installed upstream Tunnel Pilot.
+default-run = "agent-portal"
 
 # The library target is what the Tauri app runs; main.rs is a thin entry that
 # calls `run()`. cdylib/staticlib kept for parity with the Tauri template.
@@ -19,7 +21,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # headless server (daemon + web UI). Each binary only builds when its feature
 # set is enabled, so one `cargo build` never produces the wrong product.
 [[bin]]
-name = "tunnel-pilot"
+name = "agent-portal"
 path = "src/main.rs"
 required-features = ["gui"]
 
@@ -38,7 +40,7 @@ tauri-build = { version = "2", features = [], optional = true }
 # PNG icon at runtime for the tray.
 # Optional behind the `gui` feature (default on). `--no-default-features`
 # builds the headless CLI/daemon binary with no Tauri, WebKit or GTK linked.
-tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"], optional = true }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api", "unstable"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -68,6 +70,11 @@ tauri-plugin-clipboard-manager = { version = "2", optional = true }
 # impls use plain `async fn` — no `async-trait` crate needed anymore. Keys now
 # live under `russh::keys` (the separate `russh-keys` crate is gone).
 russh = "0.62"
+# Health probe for the Agents launcher (PLAN.md §4.2). Loopback HTTP only; TLS
+# uses the same rustls provider as tauri-plugin-updater's reqwest.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# URL parsing for stored agent URLs (already in the tree via tauri/reqwest).
+url = "2"
 # No-echo password prompt for `set-password` / `add --password` / `web set-password`.
 rpassword = "7"
 
@@ -87,6 +94,10 @@ tower = { version = "0.5", features = ["util"], optional = true }
 # per-target dependency blocks below.
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"], optional = true }
+# Native Save As dialog for canvas downloads. The Tauri dialog plugin's
+# blocking save dialog must not be called from the WebView2 download callback
+# (main thread); rfd's synchronous dialog runs directly.
+rfd = { version = "0.16", default-features = false, optional = true }
 # Minimal objc2 msg_send shim for `NSApplication.activateIgnoringOtherApps`
 # (front the window when the app runs as an Accessory agent — BUG 1). objc2 is
 # already in the tree via Tauri; pinning it makes the shim's use explicit.
@@ -103,11 +114,15 @@ mac-notification-sys = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"], optional = true }
+# Direct, synchronous native save dialog for the canvas download callback.
+rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux Secret Service backend. Needs a running D-Bus/keyring daemon at runtime;
 # on headless Linux the boot probe fails and we fall back to the secrets file.
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"], optional = true }
+# Same GTK backend as tauri-plugin-dialog's default rfd features.
+rfd = { version = "0.16", default-features = false, features = ["gtk3"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -127,6 +142,7 @@ gui = [
     "dep:tauri-plugin-notification",
     "dep:tauri-plugin-updater",
     "dep:tauri-plugin-dialog",
+    "dep:rfd",
     "dep:tauri-plugin-clipboard-manager",
     "dep:objc2",
     "dep:mac-notification-sys",

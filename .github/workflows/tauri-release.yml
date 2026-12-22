@@ -108,7 +108,7 @@ jobs:
           # (Windows Authenticode signing similarly left unset.)
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
-          releaseName: "Tunnel Pilot ${{ github.event.inputs.tag || github.ref_name }}"
+          releaseName: "Agent Portal ${{ github.event.inputs.tag || github.ref_name }}"
           releaseDraft: true
           prerelease: false
           # Emits `latest.json` next to the signed bundles so `tauri-plugin-updater`

@@ -8,6 +8,8 @@
 #[cfg(feature = "gui")]
 pub mod autostart;
 #[cfg(feature = "gui")]
+pub mod browser;
+#[cfg(feature = "gui")]
 pub mod dock;
 #[cfg(all(feature = "gui", target_os = "macos"))]
 pub mod macos;

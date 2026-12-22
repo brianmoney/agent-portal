@@ -7,6 +7,7 @@
 //! the spec 02 tables are kept in lockstep (AGENTS.md §1). The full M4 surface is
 //! registered in one `tauri::generate_handler![...]` list in `lib.rs`.
 
+pub mod agents;
 pub mod app;
 pub mod backup;
 pub mod cli_shim;

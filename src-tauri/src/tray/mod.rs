@@ -39,7 +39,7 @@ pub fn setup(app: &App, state: Arc<AppState>) -> tauri::Result<()> {
 
     #[allow(unused_mut)]
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Tunnel Pilot")
+        .tooltip("Agent Portal")
         .icon(idle_icon)
         .menu(&menu)
         // Native behaviour: left-click also opens the menu (Tailscale/Herd),

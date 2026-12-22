@@ -68,8 +68,8 @@ pub async fn update_group(
     Ok(group)
 }
 
-/// `delete_group` — remove the group; every forward assigned to it has its
-/// `group_id` cleared (tags are kept) so nothing is orphaned (spec 02 §6.2).
+/// `delete_group` — remove the shared group; every forward and agent assigned
+/// to it has its `group_id` cleared so nothing is orphaned (spec 02 §6.2).
 pub async fn delete_group(state: &Arc<AppState>, id: String) -> Result<(), AppError> {
     if !state.remove_group(&id) {
         return Err(AppError::NotFound(format!("group {id}")));
@@ -85,11 +85,25 @@ pub async fn delete_group(state: &Arc<AppState>, id: String) -> Result<(), AppEr
         }
     }
 
+    // Groups are shared with agents: detach them from the deleted folder too.
+    let mut agents_changed = false;
+    for mut agent in state.agents_snapshot() {
+        if agent.group_id.as_deref() == Some(id.as_str()) {
+            agent.group_id = None;
+            state.upsert_agent(agent);
+            agents_changed = true;
+        }
+    }
+
     state.persist_groups().await?;
     state.emit_groups_changed();
     if forwards_changed {
         state.persist_forwards().await?;
         state.emit_forwards_changed();
+    }
+    if agents_changed {
+        state.persist_agents().await?;
+        state.emit_agents_changed();
     }
     Ok(())
 }

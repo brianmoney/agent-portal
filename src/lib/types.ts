@@ -125,6 +125,70 @@ export interface GroupInput {
   collapsed: boolean;
 }
 
+// --- Agents (fork extension; PLAN.md §4) ---
+
+export type AgentKind = "dsh" | "opencode" | "web";
+
+/**
+ * A saved launcher entry for an HTTP-reachable agent. `url` is always the
+ * loopback base URL (`http://127.0.0.1:<port>/`), never a token or sign-in
+ * link — those are pasted in the canvas at runtime and never persisted.
+ */
+export interface AgentConfig {
+  id: string;
+  name: string;
+  kind: AgentKind;
+  /** Shared group/folder id (same groups as connections/forwards); null = Ungrouped. */
+  groupId: string | null;
+  /** Forward id to connect first; null opens `url` directly. */
+  forwardId: string | null;
+  url: string;
+  /** Absolute path probed on the agent's origin to decide readiness. */
+  healthPath: string;
+}
+
+/**
+ * Create/update payload for an agent — no `id`. `groupId` omitted (or null)
+ * inherits the chosen forward's group; `""` explicitly moves it to Ungrouped.
+ */
+export type AgentInput = Omit<AgentConfig, "id" | "groupId"> & {
+  groupId?: string | null;
+};
+
+export type AgentStatus = "ready" | "needsSignIn" | "unreachable";
+
+/** Result of `prepare_agent` (PLAN.md §4.2). */
+export interface AgentLaunch {
+  agentId: string;
+  url: string;
+  /** null for a direct-URL agent (no tunnel touched). */
+  tunnelStatus: ForwardStatus | null;
+  agentStatus: AgentStatus;
+  httpStatus: number | null;
+  error: string | null;
+}
+
+/**
+ * Passive sidebar activity: no tunnel connect, just a short health probe.
+ * `working` / `waiting` are kind-aware refinements (OpenCode session status)
+ * that only refine a reachable agent.
+ */
+export type AgentActivityStatus =
+  | "ready"
+  | "needsSignIn"
+  | "unreachable"
+  | "tunnelDown"
+  | "connecting"
+  | "working"
+  | "waiting";
+
+export interface AgentActivityView {
+  agentId: string;
+  status: AgentActivityStatus;
+  httpStatus: number | null;
+  error: string | null;
+}
+
 // --- Settings (spec 04 §3) ---
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -200,6 +264,7 @@ export interface AppSnapshot {
   forwards: ForwardConfig[];
   groups: TunnelGroup[];
   variables: Variable[];
+  agents: AgentConfig[];
   settings: AppSettings;
   logs: LogEntry[];
   runtimes: [string, ForwardRuntime][];
@@ -282,6 +347,7 @@ export interface CliShimStatus {
 export type AppErrorKind =
   | "ssh"
   | "connection"
+  | "portInUse"
   | "notFound"
   | "invalidInput"
   | "config"
@@ -299,6 +365,16 @@ export type AppErrorKind =
 export interface AppError {
   kind: AppErrorKind;
   message: string;
+}
+
+// --- Canvas host (desktop only; spike surface) ---
+
+/** Logical-pixel rectangle relative to the main window's client area. */
+export interface CanvasBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 // --- Web transport (spec 02 §10) ---

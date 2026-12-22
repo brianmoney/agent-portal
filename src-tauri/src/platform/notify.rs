@@ -248,8 +248,8 @@ pub fn notify_update_available(state: &AppState, version: &str) {
     if let Some(app) = target(state) {
         show(
             &app,
-            "Update Available",
-            &format!("Tunnel Pilot {version} is available. Open Tunnel Pilot to update."),
+            "Agent Portal update",
+            &format!("Agent Portal {version} is available. Open Agent Portal to update."),
         );
     }
 }

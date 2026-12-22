@@ -122,7 +122,7 @@ export async function pickBackup(): Promise<PickedBackup | null> {
     const file = await chooseFile(".json,application/json");
     if (!file) return null;
     if (file.size > MAX_BACKUP_BYTES) {
-      throw new Error(`${file.name} is too large to be a Tunnel Pilot backup`);
+      throw new Error(`${file.name} is too large to be an Agent Portal backup`);
     }
     const content = await file.text();
     return {

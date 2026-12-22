@@ -104,7 +104,7 @@ describe("SettingsView — web mode", () => {
     expect(
       screen.getByText("tunnel-pilot-cli service install --web"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Tunnel Pilot v2.3.0")).toBeInTheDocument();
+    expect(screen.getByText("Agent Portal v2.3.0")).toBeInTheDocument();
   });
 
   it("signs out", async () => {

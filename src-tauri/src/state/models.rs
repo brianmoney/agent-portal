@@ -237,6 +237,129 @@ pub struct VariableInput {
     pub value: Option<String>,
 }
 
+// --- Agents (fork extension; PLAN.md §4) ---
+
+/// An agent identifier (uuid v4).
+pub type AgentId = String;
+
+/// The closed set of supported agent UIs (PLAN.md §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    Dsh,
+    Opencode,
+    Web,
+}
+
+fn default_agent_kind() -> AgentKind {
+    AgentKind::Web
+}
+
+fn default_health_path() -> String {
+    "/".to_string()
+}
+
+/// A saved launcher entry for an HTTP-reachable AI agent (PLAN.md §4.1).
+///
+/// `url` is always the base `http://127.0.0.1:<port>/` address: never a token
+/// or sign-in link (those are pasted in the canvas at runtime). With
+/// `forward_id` set, the portal connects that forward and waits for it before
+/// probing `url`; `None` opens the URL directly without touching a tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConfig {
+    pub id: AgentId,
+    pub name: String,
+    #[serde(default = "default_agent_kind")]
+    pub kind: AgentKind,
+    /// Shared tunnel group/folder (PLAN.md §4.1), same groups as forwards.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub forward_id: Option<String>,
+    pub url: String,
+    #[serde(default = "default_health_path")]
+    pub health_path: String,
+}
+
+/// Create/update payload for an agent (PLAN.md §4.1) — no `id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInput {
+    pub name: String,
+    pub kind: AgentKind,
+    /// Group id; `Some("")` explicitly ungroups a forward-backed agent when
+    /// the forward has a group, `None` inherits a chosen forward's group.
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub forward_id: Option<String>,
+    pub url: String,
+    #[serde(default = "default_health_path")]
+    pub health_path: String,
+}
+
+/// Outcome of the agent's HTTP health probe (PLAN.md §4.2):
+/// 2xx/3xx → `ready`; 401/403 → `needsSignIn`; anything else → `unreachable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentStatus {
+    Ready,
+    NeedsSignIn,
+    Unreachable,
+}
+
+/// Result of `prepare_agent` (PLAN.md §4.2). `tunnelStatus` is `None` for a
+/// direct-URL agent; `error` carries the stage-specific failure while
+/// `agentStatus` stays `unreachable`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLaunch {
+    pub agent_id: AgentId,
+    pub url: String,
+    pub tunnel_status: Option<ForwardStatus>,
+    pub agent_status: AgentStatus,
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Coarse per-agent activity reported without a tunnel connect (sidebar dot):
+/// any HTTP answer (including 401/403, which means "reachable, may need
+/// sign-in") is `ready`; a network failure/5xx is `unreachable`; an
+/// unconnected forward is `tunnelDown`; `connecting` while it dials.
+///
+/// `working` / `waiting` are kind-aware refinements for agents whose server
+/// exposes a passive status surface (today: OpenCode's `GET /api/session/active`
+/// + permission/form lists). They only ever *refine* a reachable agent — a
+/// failed status read falls back to `ready`, never the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivityStatus {
+    Ready,
+    NeedsSignIn,
+    Unreachable,
+    TunnelDown,
+    Connecting,
+    /// At least one session is actively running (kind-aware probe).
+    Working,
+    /// Idle, but a permission/form/question is waiting for the user.
+    Waiting,
+}
+
+/// One agent's passive activity sample (`get_agent_activity`). `error` is set
+/// for `unreachable` / `tunnelDown` / `connecting` tooltips; no URL query or
+/// token ever reaches it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentActivityView {
+    pub agent_id: AgentId,
+    pub status: AgentActivityStatus,
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// The 5-state tunnel status (spec 04 §4). `disconnecting` is a real transient
 /// (clicks ignored while in it); `error` allows retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,6 +545,7 @@ pub struct AppSnapshot {
     pub forwards: Vec<ForwardConfig>,
     pub groups: Vec<TunnelGroup>,
     pub variables: Vec<Variable>,
+    pub agents: Vec<AgentConfig>,
     pub settings: AppSettings,
     pub logs: Vec<LogEntry>,
     /// `(forwardId, runtime)` pairs for every currently-live tunnel.

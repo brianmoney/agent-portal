@@ -6,6 +6,7 @@
 
 import { writable } from "svelte/store";
 
-export type ViewId = "connections" | "activity" | "settings";
+export type ViewId = "agents" | "connections" | "activity" | "settings";
 
-export const activeView = writable<ViewId>("connections");
+/** Agents is the landing view (PLAN.md §4). */
+export const activeView = writable<ViewId>("agents");

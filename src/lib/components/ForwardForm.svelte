@@ -784,7 +784,7 @@
               mono
             />
             <p class="hint" id="f-identity-hint">
-              Path to the private key on the server running Tunnel Pilot, not on
+              Path to the private key on the server running Agent Portal, not on
               this computer.
             </p>
           {:else}

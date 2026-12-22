@@ -796,9 +796,10 @@ pub fn exit_code_for_error(error: &AppError) -> i32 {
         // Resolution failures: not found, or ambiguous (an `invalidInput`).
         AppError::NotFound(_) | AppError::InvalidInput(_) => EXIT_NOT_FOUND,
         // The operation reached the engine and failed there.
-        AppError::Ssh(_) | AppError::Connection(_) | AppError::HostKeyMismatch(_) => {
-            EXIT_OPERATION_FAILED
-        }
+        AppError::Ssh(_)
+        | AppError::Connection(_)
+        | AppError::PortInUse(_)
+        | AppError::HostKeyMismatch(_) => EXIT_OPERATION_FAILED,
         _ => EXIT_INTERNAL,
     }
 }
@@ -1187,6 +1188,10 @@ mod tests {
             (AppError::Ssh("auth failed".into()), EXIT_OPERATION_FAILED),
             (
                 AppError::Connection("bind failed".into()),
+                EXIT_OPERATION_FAILED,
+            ),
+            (
+                AppError::PortInUse("local port in use".into()),
                 EXIT_OPERATION_FAILED,
             ),
             (AppError::Storage("disk".into()), EXIT_INTERNAL),

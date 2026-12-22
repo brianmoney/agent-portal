@@ -23,7 +23,7 @@
     <strong>Not encrypted.</strong>
     <span class="long">
       This page uses plain HTTP, so traffic — including the admin password — can
-      be read on the network. Serve Tunnel Pilot through an HTTPS reverse proxy.
+      be read on the network. Serve Agent Portal through an HTTPS reverse proxy.
     </span>
     <span class="short">
       Plain HTTP exposes traffic and the admin password. Use an HTTPS proxy.

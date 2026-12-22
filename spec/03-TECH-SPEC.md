@@ -92,9 +92,13 @@ match attempt_cancel.run_until_cancelled(do_connect_auth(&cfg)).await {
 
 Per accepted local socket: open a forwarded channel (`direct-tcpip` → `remoteHost:remotePort`,
 **10s** timeout); pipe bidirectionally with byte counters (up = local→remote, down =
-remote→local). On timeout/failure increment `consecutiveForwardFailures`; **after 3 consecutive
-failures, tear the tunnel down and enter the reconnect-eligibility path (F26 — see §2), NOT a
-permanent kill**.
+remote→local). On a channel-open **timeout**, a transport/protocol failure, or a copy error,
+increment `consecutiveForwardFailures`; **after 3 consecutive failures, tear the tunnel down
+and enter the reconnect-eligibility path (F26 — see §2), NOT a permanent kill**. A remote
+target refusing the forwarded connection (`direct-tcpip` → `ChannelOpenFailure`) while the SSH
+session is still alive is **agent-unreachable**, not a dead tunnel: it does not increment the
+counter and must not trigger a reconnect (passive health/activity probes would otherwise churn
+a healthy tunnel whose service is merely down).
 
 Conflict handling: connecting an already-connected config disconnects it first; also
 disconnect any **other** tunnel bound to the same local port before rebinding.
@@ -361,8 +365,8 @@ struct CountingCopy { counter: Arc<AtomicU64> }
 ```
   Track up (local→remote) and down (remote→local) separately.
 
-- **Dead-CHANNEL teardown signal path (F26/F27/F30).** On a channel-open timeout or copy error,
-  a child task increments **its attempt's own** counter
+- **Dead-CHANNEL teardown signal path (F26/F27/F30).** On a channel-open timeout, a
+  transport/protocol error, or a copy error, a child task increments **its attempt's own** counter
   `let n = attempt_fail_count.fetch_add(1, SeqCst) + 1;` and, **if `n >= 3`, fires this attempt's
   `attempt_fail_notify`** (the per-attempt WAKE). It **must NEVER cancel the parent token**. The
   supervisor re-reads `attempt_fail_count` on wake (F27b — the counter is authoritative; the
@@ -374,7 +378,9 @@ struct CountingCopy { counter: Arc<AtomicU64> }
   dead counter/notify no live supervisor reads → a healthy reconnected session **cannot** be
   torn down by a leftover count or stale permit. Dead-*channel* detection is distinct from
   dead-*session* detection (F7, russh keepalive): the former catches a stuck forward while the
-  SSH session is still up, but both funnel into the same reconnect path.
+  SSH session is still up, but both funnel into the same reconnect path. **Not** counted: a
+  `ChannelOpenFailure` returned for a `direct-tcpip` request while the session is still alive
+  (the remote target refused; report agent-unreachable and keep the tunnel connected).
 
 - **Conflict handling**: `engine::connect` first calls `disconnect(id, user_initiated=false)`
   if already connected; then scans the registry for any other tunnel whose bound
@@ -390,8 +396,10 @@ struct CountingCopy { counter: Arc<AtomicU64> }
 - [ ] Connecting binds locally, authenticates (password *or* key), and forwards traffic to
       the remote target; a client connecting to `localBindAddress:localPort` reaches
       `remoteHost:remotePort`.
-- [ ] `EADDRINUSE` on bind retries 5× @500ms then errors with `PortInUse` (this subsumes v1's
-      port-release wait — F25).
+- [ ] `EADDRINUSE` on bind retries 5× @500ms then **parks immediately in `error`** with
+      `PortInUse` naming the occupied `addr:port` (this subsumes v1's port-release wait —
+      F25). A bind conflict is not auto-retried, even with `autoReconnect` on: another tunnel
+      or app owns the port, so reconnecting cannot fix it.
 - [ ] Connect timeout (15s), auth timeout (30s), channel-open timeout (10s) enforced.
 - [ ] **disconnect/delete during `connecting` (both mid-connect and mid-auth) tears down and
       releases the local port within a small bound** (cancel latency, not the 15–30s timeouts)
@@ -425,9 +433,13 @@ struct CountingCopy { counter: Arc<AtomicU64> }
       swap)** — the parked supervisor wakes on `retry_notify` and loops to `connecting` (F23).
 - [ ] Clicking while `disconnecting` is ignored; clicking while `error` retries (not disconnect)
       — v1 toggle semantics enforced by the command handler (F23).
-- [ ] **3 consecutive forward-*channel* failures tear the tunnel down into `error` and enter
-      the reconnect-eligibility path** (reconnect iff `autoReconnect && attempts<max`); it does
+- [ ] **3 consecutive forward-*channel* failures (channel-open timeout, transport/protocol
+      error, or closed session) tear the tunnel down into `error` and enter the
+      reconnect-eligibility path** (reconnect iff `autoReconnect && attempts<max`); it does
       NOT cancel the parent / permanently kill the tunnel (F26, matches v1).
+- [ ] **A remote target refusal (`direct-tcpip` → `ChannelOpenFailure`) while the SSH session
+      is alive is NOT a forward failure**: the tunnel stays `connected`, the agent reports
+      unreachable, and passive health/activity probes cannot trigger a reconnect loop.
 - [ ] When the russh **session future ends** (peer missed `keepalive_max` keepalives, or hard
       drop), the supervisor sets status `error` and reconnects within its own loop (F7) —
       verified by killing the sshd / cutting the network.
@@ -472,7 +484,9 @@ struct CountingCopy { counter: Arc<AtomicU64> }
   teardown. The shared sampler auto-starts on first connect, auto-stops when no connections
   remain.
 - **Dead-*channel* teardown (distinct trigger, SAME recovery, F26)** stays as §1: 3 consecutive
-  forward-channel failures tear down the tunnel even while the SSH session is otherwise alive.
+  forward-channel failures (timeout / transport or protocol error; a remote target refusal on a
+  live session is agent-unreachable, not a failure) tear down the tunnel even while the SSH
+  session is otherwise alive.
   The child increments the per-attempt `attempt_fail_count` and fires the per-attempt
   `attempt_fail_notify` (a WAKE; the supervisor re-checks the authoritative per-attempt
   `attempt_fail_count >= 3`, F27b/F30) — **never the parent** — and the supervisor funnels it
@@ -549,7 +563,8 @@ removed mid-flight. Only when `autoReconnect` setting is on.
   spawn/await of a distinct reconnect task and the `JoinHandle` stays stable.
 - **Trigger (F7/F26):** the reconnect step is entered on **either** the **russh session future
   ending** (F7) **or** the **dead-channel signal** (per-attempt `attempt_fail_notify` woke the
-  supervisor AND the per-attempt `attempt_fail_count >= 3`, F26/F27b/F30) — both are non-user
+  supervisor AND the per-attempt `attempt_fail_count >= 3`, F26/F27b/F30; transport/timeout
+  failures only — never a remote target refusal on a live session) — both are non-user
   teardowns and funnel into the same path. When the supervisor observes either and
   `settings.auto_reconnect` is on, it enters the backoff+reconnect step of its loop.
 - **Per-attempt reset (F27a/F30):** at the top of each attempt the supervisor mints a fresh

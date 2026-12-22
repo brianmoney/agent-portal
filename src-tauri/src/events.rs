@@ -31,6 +31,9 @@ pub const VARIABLES_CHANGED: &str = "variables://changed";
 /// `AppSettings` — settings changed (e.g. theme applied elsewhere).
 pub const SETTINGS_CHANGED: &str = "settings://changed";
 
+/// `Vec<AgentConfig>` — agent launcher entries mutated (fork extension).
+pub const AGENTS_CHANGED: &str = "agents://changed";
+
 /// `UpdateStatus` — update availability changed.
 pub const UPDATE_STATUS: &str = "update://status";
 

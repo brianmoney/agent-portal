@@ -1,20 +1,74 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Tunnel Pilot" width="100%">
+  <img src="src-tauri/icons/icon.png" alt="Agent Portal" width="128">
+</p>
+
+<h1 align="center">Agent Portal</h1>
+
+<p align="center">
+  <strong>Configure your coding agents once. Then it's a single click.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kalfian/tunnel-pilot/releases/latest"><img src="https://img.shields.io/github/v/release/kalfian/tunnel-pilot?label=latest%20release" alt="Latest Release"></a>
+  One click brings the SSH tunnel up, waits for the agent, and loads it in the built-in
+  canvas — signed in, exactly where you left it. Switch between DSH, OpenCode, and every
+  other web agent instantly, with live dots telling you which ones are working, waiting
+  for you, or down. <em>Voilà</em> — your whole agent fleet, behind one tray icon.
+</p>
+
+<p align="center">
+  <a href="https://github.com/brianmoney/agent-portal/releases/latest"><img src="https://img.shields.io/github/v/release/brianmoney/agent-portal?label=latest%20release" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/Rust-Tauri%20v2-orange?logo=rust&logoColor=white" alt="Rust + Tauri v2">
   <img src="https://img.shields.io/badge/frontend-Svelte%205%20%2B%20TS-ff3e00?logo=svelte&logoColor=white" alt="Svelte">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
-  <img src="https://img.shields.io/badge/macOS-supported-brightgreen?logo=apple&logoColor=white" alt="macOS">
-  <img src="https://img.shields.io/badge/Windows-supported-brightgreen?logo=windows&logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/Linux-supported-brightgreen?logo=linux&logoColor=white" alt="Linux">
+  <img src="https://img.shields.io/badge/Windows-supported-brightgreen?logo=windows&logoColor=white" alt="Windows (MVP)">
+  <img src="https://img.shields.io/badge/macOS%20%2F%20Linux-roadmap-yellow" alt="macOS / Linux roadmap">
 </p>
 
 <p align="center">
-  <b>Website</b>: <a href="https://kalfian.github.io/tunnel-pilot">kalfian.github.io/tunnel-pilot</a>
+  <a href="#download"><b>Download Agent Portal v2.6.0</b></a> ·
+  <a href="#why-agent-portal">Why Agent Portal?</a> ·
+  <a href="#agents-the-agent-portal-layer">How agents work</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#build-from-source">Build from source</a>
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/agents.png" alt="Agent Portal — agents rail with a DSH canvas open" width="100%">
+</p>
+
+<p align="center">
+  <em>The agents rail (left) lists every agent under its shared group with a live status
+  dot; the canvas (right) is a native webview — no iframe, no browser juggling, session intact.</em>
+</p>
+
+---
+
+## Why Agent Portal?
+
+If you run coding agents on remote boxes — DSH on your GPU server, OpenCode over Tailscale,
+a homelab harness behind SSH — you know the ritual: open a terminal, start the tunnel, wait,
+find the right port, paste a pairing link, hunt for the right browser tab, re-sign-in every
+time the agent restarts. **Agent Portal deletes that ritual.**
+
+- **One click, end to end.** Click an agent: its tunnel connects, Agent Portal waits for it,
+  probes the agent, and opens it in the canvas. Tunnel down? It comes up by itself.
+- **Configure once, forever.** Name, kind (DSH / OpenCode / web), tunnel, group, URL — set it
+  up a single time. Cookies persist in the webview profile, so sign-ins survive restarts.
+- **Switch without reloading.** Each agent keeps its own loaded canvas. Jump DSH → OpenCode →
+  back in one click each: page state, scroll, half-written prompts — all still there.
+- **See who's busy before you click.** Live activity dots: pulsing green = working
+  (OpenCode sessions), yellow = waiting for your answer, green = reachable, red = down,
+  gray = tunnel asleep. No more clicking into five agents to find the one that needs you.
+- **Paste any pairing link.** DSH `?token=…`, OpenCode `/auth/connect/…`, ohmydsh
+  phone-pair, `ohmydsh://` QR payloads, even a whole `dsh web:` terminal line — paste it
+  once; only the base URL is saved, the one-time link is used and forgotten. Tokens are
+  never stored, logged, or backed up.
+- **Built on a real tunnel engine.** Agent Portal is a fork of
+  [Tunnel Pilot](https://github.com/kalfian/tunnel-pilot): tray-first SSH port forwarding
+  with auto-reconnect, host-key pinning, keychain credentials, groups, ⌘K palette, and
+  minisign-signed auto-updates — now with an agents layer on top.
+
+### Built on Tunnel Pilot
 
 **Tunnel Pilot is a free, open-source SSH tunnel manager and port forwarder.** Save your SSH local port forwards (`ssh -L`) once, then toggle them from the menu bar (macOS) or system tray (Windows, Linux) and let them reconnect on their own. For servers, homelabs and a Raspberry Pi there is **[Tunnel Pilot CLI](#tunnel-pilot-cli-server)**: the same features as a daemon you manage from the terminal or a browser-based web UI.
 
@@ -51,7 +105,61 @@ Manage your SSH tunnels with ease — toggle connections on/off directly from th
 - **Logs Viewer** — In-memory activity log (last 500 entries) with copy/clear.
 - **CLI / automation (macOS & Linux)** — Control the running app from a terminal or a script: `tunnel-pilot list|status|connect|disconnect`, create and edit forwards (`add|edit|remove|set-password`), with `--json` output and meaningful exit codes. See [CLI / automation](#cli--automation).
 - **Tunnel Pilot CLI for servers** — The same features as a headless product: `tunnel-pilot-cli` runs as a systemd/launchd service and is managed from the terminal or a **web UI** (the same interface, login-protected, port 1855). See [Tunnel Pilot CLI (server)](#tunnel-pilot-cli-server).
-- **Multi-platform** — macOS, Windows, Linux.
+- **Multi-platform** — Windows (Agent Portal MVP); macOS/Linux upstream.
+
+### Agents (the Agent Portal layer)
+
+- **One-click launch** — Click an agent in the rail (or its card): Agent Portal connects its
+  tunnel forward, waits for `connected`/`error`, probes `GET <agent><healthPath>`, and only
+  then opens the canvas — tunnel auth errors, unreachable agents, and sign-in needs each get
+  their own distinct, actionable state. Direct-URL agents skip the tunnel entirely.
+- **Native canvas, persistent per agent** — One native child webview per agent (WebView2 on
+  Windows) overlaid on the stage — never an iframe, so per-agent cookies/tokens and
+  origin-scoped sessions work exactly as in a browser. Switching shows/hides; it never
+  reloads. Leaving the Agents view hides (not closes) them, so returning is instant.
+- **Activity dots that mean something** — Every 5 seconds the rail samples each agent
+  passively (never connects a tunnel): green reachable, red unreachable/tunnel error,
+  gray tunnel down, pulsing gray while connecting. For **OpenCode** agents the dot refines
+  further from the server's own status (`/api/session/active` + pending
+  permission/form lists): **pulsing green = a session is working**, **yellow = waiting for
+  your answer**. DSH stays reachability-only for now (its API is bound to the launch-token
+  cookie, which we never store) — see [PLAN.md](PLAN.md).
+- **Shared groups** — Agents live in the same collapsible groups as tunnels (left rail and
+  cards alike). Picking a tunnel forward inherits its group; "Create agent…" from any
+  Connections row prefills name, URL, and group in one click.
+- **Pairing-link friendly** — Add/edit accepts a base URL _or_ any pairing/sign-in link
+  (DSH token, OpenCode connect, lan-pair, ohmydsh phone-pair, `ohmydsh://` deep links,
+  pasted terminal lines): only the base URL is saved. A link pasted in the canvas bar loads
+  once and is never kept. Sign-in links are secrets — nothing token-like is persisted,
+  logged, emitted, or backed up, ever.
+- **Open tools stay close** — Reload, open in the system browser, paste-a-link, and close sit
+  at the bottom of the Agents section while a canvas is open; downloads from agent pages get
+  a native Save-As dialog. Clicking **Agents** again returns to the card list with **+**;
+  loaded canvases wait in the background.
+- **Stable local ports** — Forward-backed agents pin `http://127.0.0.1:<port>` (the port is
+  enforced to match the forward), so cookies and DSH's authority-bound sessions survive
+  restarts. Direct tailnet-host URLs are supported too (`https://<host>/…`).
+
+## Download
+
+Grab the latest Windows installer from
+[**GitHub Releases**](https://github.com/brianmoney/agent-portal/releases/latest)
+(`Agent Portal_2.6.0_x64-setup.exe`), run it, and configure your first agent:
+
+1. **Connections** — add (or reuse) the SSH forward your agent needs.
+2. **Agents → +** — name it, pick its kind (DSH / OpenCode / web), choose the tunnel
+   forward, and paste the base URL **or** its pairing link.
+3. Click the agent. Voilà — tunnel up, agent loaded, signed in.
+
+> Desktop is **Windows for the MVP** (see [PLAN.md](PLAN.md)); macOS/Linux builds follow the
+> upstream roadmap. First launch shows SmartScreen ("Windows protected your PC") because the
+> installer is unsigned — click **More info → Run anyway**. In-app updates are minisign-signed
+> and verified regardless.
+
+> **About the rest of this README:** "Built on Tunnel Pilot" onward is the tunnel engine's
+> own documentation, kept for reference. Agent Portal's MVP is the Windows desktop app
+> above — it has its own config dir (`com.brianmoney.agentportal`) so it runs beside an
+> installed Tunnel Pilot without touching its tunnels, tray, or keychain.
 
 ## Tech stack
 
@@ -59,15 +167,15 @@ Manage your SSH tunnels with ease — toggle connections on/off directly from th
 - **Frontend**: Svelte 5 + TypeScript + Vite, talking to Rust over Tauri's typed IPC.
 - **Updater**: `tauri-plugin-updater` with minisign-signed bundles, published to GitHub Releases.
 
-## Install
+## Install (upstream reference)
 
-Download the latest build for your OS from [**GitHub Releases**](https://github.com/kalfian/tunnel-pilot/releases/latest):
+Download the latest build for your OS from [**GitHub Releases**](https://github.com/kalfian/tunnel-pilot/releases/latest) — or use the [fork download above](#download) for Agent Portal itself:
 
-| OS | Artifact | Install |
-|----|----------|---------|
-| **macOS** | `.dmg` | Open the `.dmg`, drag **Tunnel Pilot** to `/Applications`. |
-| **Windows** | `.exe` (NSIS installer) | Run the installer and follow the prompts. |
-| **Linux** | `.AppImage`, `.deb`, `.rpm` | AppImage: `chmod +x` then run. `.deb`/`.rpm`: install with your package manager. |
+| OS          | Artifact                    | Install                                                                          |
+| ----------- | --------------------------- | -------------------------------------------------------------------------------- |
+| **macOS**   | `.dmg`                      | Open the `.dmg`, drag **Tunnel Pilot** to `/Applications`.                       |
+| **Windows** | `.exe` (NSIS installer)     | Run the installer and follow the prompts.                                        |
+| **Linux**   | `.AppImage`, `.deb`, `.rpm` | AppImage: `chmod +x` then run. `.deb`/`.rpm`: install with your package manager. |
 
 Or from a terminal (macOS / Linux / WSL), and to remove it again:
 
@@ -87,7 +195,7 @@ On a server, install [Tunnel Pilot CLI](#tunnel-pilot-cli-server) instead.
 - **Windows** — SmartScreen will show "Windows protected your PC." Click **More info** → **Run anyway**.
 - **Linux** — AppImage: `chmod +x Tunnel-Pilot*.AppImage` then run it. `.deb`/`.rpm` install normally.
 
-> Note: this only affects the *installer / first launch*. **Auto-updates are cryptographically signed and verified** (minisign) regardless — that protection is always on.
+> Note: this only affects the _installer / first launch_. **Auto-updates are cryptographically signed and verified** (minisign) regardless — that protection is always on.
 
 ## Upgrading from v1
 
@@ -95,7 +203,7 @@ Tunnel Pilot v1 (Flutter) and v2 (Tauri) use **incompatible update mechanisms**,
 
 ### Your tunnels are preserved
 
-**You will not lose your saved tunnels.** Your configuration lives in the OS app-support directory, *outside* the app itself, so replacing the app never touches it. On first launch, v2 automatically detects and imports your v1 config, and **passwords are moved into your OS keychain** for you. (No dry-run needed — it just works.)
+**You will not lose your saved tunnels.** Your configuration lives in the OS app-support directory, _outside_ the app itself, so replacing the app never touches it. On first launch, v2 automatically detects and imports your v1 config, and **passwords are moved into your OS keychain** for you. (No dry-run needed — it just works.)
 
 ### Per-OS upgrade steps
 
@@ -105,7 +213,7 @@ Tunnel Pilot v1 (Flutter) and v2 (Tauri) use **incompatible update mechanisms**,
 
 ## CLI / automation
 
-*macOS and Linux.* While the app is running it listens on a Unix socket at
+_macOS and Linux._ While the app is running it listens on a Unix socket at
 `<app config dir>/cli/cli.sock` (`0600`, inside a `0700` directory — only your user can talk
 to it). The app binary **is** the CLI, so no extra download is needed:
 
@@ -128,20 +236,20 @@ tunnel-pilot uninstall-cli
 
 Both run locally — they do not need the app to be running.
 
-| Command | What it does |
-|---|---|
-| `tunnel-pilot list` | Every configured forward with its live status |
-| `tunnel-pilot status <id\|name>` | One forward: endpoints, status, stats |
-| `tunnel-pilot connect <id\|name>` | Connect and **wait** for `connected` or `error`. Already connected (or connecting)? It reports that and leaves the tunnel alone — add `--force` to tear down and re-dial |
-| `tunnel-pilot disconnect <id\|name>` | Disconnect (waits for teardown) |
-| `tunnel-pilot connect-all` / `disconnect-all` | The tray's Start All / Stop All |
-| `tunnel-pilot add <name> --ssh user@host[:port] --forward [bind:]lport:host:rport (--identity <key> \| --password \| --password-stdin)` | Create a forward (`--forward` uses `ssh -L` syntax) |
-| `tunnel-pilot edit <id\|name> [--name …] [--ssh …] [--forward …] [--identity …] [--password] …` | Change a forward (a live one is disconnected first) |
-| `tunnel-pilot remove <id\|name>` | Delete a forward and its stored password |
-| `tunnel-pilot set-password <id\|name> [--password-stdin]` / `clear-password <id\|name>` | Store (prompted, echo off) or delete the password |
-| `tunnel-pilot trust-host-key <id\|name>` / `forget-host-key <id\|name>` | Accept a server's changed host key (after verifying it) / drop the pinned key |
-| `tunnel-pilot install-cli` / `uninstall-cli` | Add/remove the `tunnel-pilot` symlink on your PATH (local; works with the app closed) |
-| `tunnel-pilot version` / `--version` / `help` | CLI + running app versions / this binary's version and edition / usage |
+| Command                                                                                                                                 | What it does                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tunnel-pilot list`                                                                                                                     | Every configured forward with its live status                                                                                                                            |
+| `tunnel-pilot status <id\|name>`                                                                                                        | One forward: endpoints, status, stats                                                                                                                                    |
+| `tunnel-pilot connect <id\|name>`                                                                                                       | Connect and **wait** for `connected` or `error`. Already connected (or connecting)? It reports that and leaves the tunnel alone — add `--force` to tear down and re-dial |
+| `tunnel-pilot disconnect <id\|name>`                                                                                                    | Disconnect (waits for teardown)                                                                                                                                          |
+| `tunnel-pilot connect-all` / `disconnect-all`                                                                                           | The tray's Start All / Stop All                                                                                                                                          |
+| `tunnel-pilot add <name> --ssh user@host[:port] --forward [bind:]lport:host:rport (--identity <key> \| --password \| --password-stdin)` | Create a forward (`--forward` uses `ssh -L` syntax)                                                                                                                      |
+| `tunnel-pilot edit <id\|name> [--name …] [--ssh …] [--forward …] [--identity …] [--password] …`                                         | Change a forward (a live one is disconnected first)                                                                                                                      |
+| `tunnel-pilot remove <id\|name>`                                                                                                        | Delete a forward and its stored password                                                                                                                                 |
+| `tunnel-pilot set-password <id\|name> [--password-stdin]` / `clear-password <id\|name>`                                                 | Store (prompted, echo off) or delete the password                                                                                                                        |
+| `tunnel-pilot trust-host-key <id\|name>` / `forget-host-key <id\|name>`                                                                 | Accept a server's changed host key (after verifying it) / drop the pinned key                                                                                            |
+| `tunnel-pilot install-cli` / `uninstall-cli`                                                                                            | Add/remove the `tunnel-pilot` symlink on your PATH (local; works with the app closed)                                                                                    |
+| `tunnel-pilot version` / `--version` / `help`                                                                                           | CLI + running app versions / this binary's version and edition / usage                                                                                                   |
 
 Flags: `--json`, `--timeout <secs>` (1–300, default 30), `--no-wait`, `--force` (connect
 only), `--user` / `--system` (install-cli only), `--socket <path>`. Options go **after** the
@@ -161,15 +269,15 @@ $ tunnel-pilot connect prod-db --json
 
 Exit codes — designed for scripts and agents:
 
-| Code | Meaning |
-|---|---|
-| 0 | success |
-| 1 | internal / IO error |
-| 2 | usage error |
-| 3 | Tunnel Pilot is not running (start the app — `open -a "Tunnel Pilot"`; for the server product, `tunnel-pilot-cli daemon`) |
-| 4 | target not found, or ambiguous |
-| 5 | the operation ended in `error` (e.g. auth failed) |
-| 6 | timed out waiting for a terminal status |
+| Code | Meaning                                                                                                                   |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| 0    | success                                                                                                                   |
+| 1    | internal / IO error                                                                                                       |
+| 2    | usage error                                                                                                               |
+| 3    | Tunnel Pilot is not running (start the app — `open -a "Tunnel Pilot"`; for the server product, `tunnel-pilot-cli daemon`) |
+| 4    | target not found, or ambiguous                                                                                            |
+| 5    | the operation ended in `error` (e.g. auth failed)                                                                         |
+| 6    | timed out waiting for a terminal status                                                                                   |
 
 `install-cli` / `uninstall-cli` never exit `3` (they do not need the app): a refusal — a
 development build, or a real file where the symlink should go — exits `2`, a filesystem or
@@ -207,7 +315,7 @@ keychain exists — itself, and only tells the app that a password is now stored
 
 ## Tunnel Pilot CLI (server)
 
-*Linux (x86_64, aarch64) and macOS.* `tunnel-pilot-cli` is the same product without a window:
+_Linux (x86_64, aarch64) and macOS._ `tunnel-pilot-cli` is the same product without a window:
 a daemon you manage from the terminal **or from a web UI** — the very interface the desktop
 app shows, in your browser. One static binary (no WebKit/GTK), its own config, so it can sit
 next to the desktop app on the same machine. Forwards move between the two with backup
@@ -223,13 +331,13 @@ tunnel-pilot-cli service install --web --bind 0.0.0.0    # reachable at http://<
 Uninstall with `curl -fsSL https://kalfian.github.io/tunnel-pilot/cli/uninstall.sh | bash`
 (add `-s -- --purge` to also delete the config, the admin password and stored passwords).
 
-| Command | What it does |
-|---|---|
-| `tunnel-pilot-cli daemon [--web [--bind <addr[:port]>]] [--connect-all] [--connect <id\|name>]…` | Run the engine (and the web UI) in the foreground; Ctrl-C / SIGTERM disconnects and exits |
-| `tunnel-pilot-cli service install [same options]` / `uninstall` / `status` | Run it in the background: systemd **user** unit (**system** unit when root) or launchd agent |
-| `tunnel-pilot-cli web set-password [--password-stdin]` / `web status` | Set the web UI admin password (signs every session out) / check it is set |
-| `--public-host <name>` / `--trust-proxy` | Behind a reverse proxy: allow its domain name, and trust its `X-Forwarded-*` headers for the client IP and HTTPS |
-| `--allow-root` (`service install` only) | Accept running the web UI in a root system service (refused by default) |
+| Command                                                                                          | What it does                                                                                                     |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `tunnel-pilot-cli daemon [--web [--bind <addr[:port]>]] [--connect-all] [--connect <id\|name>]…` | Run the engine (and the web UI) in the foreground; Ctrl-C / SIGTERM disconnects and exits                        |
+| `tunnel-pilot-cli service install [same options]` / `uninstall` / `status`                       | Run it in the background: systemd **user** unit (**system** unit when root) or launchd agent                     |
+| `tunnel-pilot-cli web set-password [--password-stdin]` / `web status`                            | Set the web UI admin password (signs every session out) / check it is set                                        |
+| `--public-host <name>` / `--trust-proxy`                                                         | Behind a reverse proxy: allow its domain name, and trust its `X-Forwarded-*` headers for the client IP and HTTPS |
+| `--allow-root` (`service install` only)                                                          | Accept running the web UI in a root system service (refused by default)                                          |
 
 Every command from [CLI / automation](#cli--automation) works too (`tunnel-pilot-cli list`,
 `add`, `connect`, …), except the desktop-only `install-cli`.
@@ -270,7 +378,7 @@ signature.
 - **User services stop at logout** unless lingering is on; `service install` prints the
   `sudo loginctl enable-linger $USER` command when needed.
 - Config: `~/.config/com.kalfian.tunnelpilot.cli` (Linux), `~/Library/Application
-  Support/com.kalfian.tunnelpilot.cli` (macOS); `TUNNEL_PILOT_CONFIG_DIR` overrides it.
+Support/com.kalfian.tunnelpilot.cli` (macOS); `TUNNEL_PILOT_CONFIG_DIR` overrides it.
 - Logs: `journalctl --user -u tunnel-pilot-cli -f` (Linux), `~/Library/Logs/tunnel-pilot-cli.log` (macOS).
 
 Build it yourself:
@@ -287,15 +395,26 @@ cargo build --release --no-default-features --features server,keychain --bin tun
 Requirements: [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 18+, and [pnpm](https://pnpm.io).
 
 ```bash
-git clone https://github.com/kalfian/tunnel-pilot.git
-cd tunnel-pilot
+git clone https://github.com/brianmoney/agent-portal.git
+cd agent-portal
 pnpm install
 
-# Run in development (hot-reload)
+# Run in development (hot-reload) — Windows desktop is the MVP target
 pnpm tauri dev
 
-# Build release bundles for the current OS
+# Build release bundles for the current OS (signed releases come from CI:
+# tag a v2.* version and .github/workflows/tauri-release.yml publishes them)
 pnpm tauri build
+```
+
+Windows build notes: dot-source `scripts\cargo-env.ps1` first (puts the
+project-local NASM + short TEMP on PATH so `aws-lc-sys`/MSVC link), keep the
+build temp **outside** the repo, and run the app from an interactive terminal
+(tool-launched shells sit on a hidden window station). Unsigned local builds
+skip updater signing via the CI-gate config:
+
+```powershell
+pnpm tauri build --bundles nsis --config src-tauri/tauri.ci-gate.conf.json
 ```
 
 **Linux** additionally needs the Tauri system dependencies:
@@ -316,14 +435,15 @@ pnpm test                                          # frontend (Vitest)
 
 Tunnel Pilot has **two independent signing tiers** — keep them straight:
 
-| Tier | Protects | Status |
-|------|----------|--------|
-| **Updater bundle signing (minisign)** | Self-update integrity — each update bundle is verified against a public key embedded in the app; tampered/unsigned bundles are rejected. | **Enabled** (free, self-generated keypair). |
-| **OS code-signing / notarization** (Apple Developer ID, Windows Authenticode) | Gatekeeper / SmartScreen at *install* time. | **Skipped** — open-source and unfunded; certs cost money. Use the [first-launch workarounds](#first-launch--unsigned-build-workarounds). |
+| Tier                                                                          | Protects                                                                                                                                 | Status                                                                                                                                   |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Updater bundle signing (minisign)**                                         | Self-update integrity — each update bundle is verified against a public key embedded in the app; tampered/unsigned bundles are rejected. | **Enabled** (free, self-generated keypair).                                                                                              |
+| **OS code-signing / notarization** (Apple Developer ID, Windows Authenticode) | Gatekeeper / SmartScreen at _install_ time.                                                                                              | **Skipped** — open-source and unfunded; certs cost money. Use the [first-launch workarounds](#first-launch--unsigned-build-workarounds). |
 
 So: **auto-updates are always signed and verified**, even though the installer itself is unsigned. Enabling OS code-signing later is a drop-in change if the project ever gets funding.
 
 Other notes:
+
 - SSH passwords are stored in your **OS keychain** (encrypted local fallback only when no keychain is present).
 - Passwords are **never** included in backup exports — after importing a backup you must re-enter passwords.
 - Identity file paths are stored as references (not copied) and are included in backups.
