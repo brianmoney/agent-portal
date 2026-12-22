@@ -4,7 +4,21 @@ fn main() {
     // The desktop build generates the Tauri context (config, capabilities,
     // icons). The server build has no Tauri at all.
     #[cfg(feature = "gui")]
-    tauri_build::build();
+    tauri_build::try_build(tauri_build::Attributes::new().plugin(
+        // The `agent-activity` plugin is defined in-process
+        // (`canvas::activity_plugin`), not an external crate, so
+        // tauri-build cannot discover its ACL manifest from cargo env
+        // vars. Registering it here as an inlined plugin with its one
+        // command autogenerates `allow-report`/`deny-report` permissions
+        // (`plugin:agent-activity|report`) into `acl-manifests.json`,
+        // which `add_capability` resolves at runtime. Without this the
+        // authority panics with `UnknownManifest { key: "agent-activity" }`
+        // on the first DSH canvas open, poisoning the ACL lock and
+        // aborting the next webview IPC message on the main thread.
+        "agent-activity",
+        tauri_build::InlinedPlugin::new().commands(&["report"]),
+    ))
+    .expect("tauri-build failed");
 
     // The server build embeds the web UI (`pnpm build:web` → ../dist-web) into
     // the binary (spec 02 §10). Without a build there it still compiles, and
