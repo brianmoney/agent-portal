@@ -207,6 +207,7 @@ pub async fn import(
         groups: Vec::new(),
         variables: Vec::new(),
         agents: Vec::new(),
+        window_geometry: None,
         settings,
     };
     store.write_document(&doc).await?;

@@ -5,6 +5,7 @@ import App from "./App.svelte";
 import TrayPopover from "./lib/components/TrayPopover.svelte";
 import DesktopOnlyNotice from "./lib/components/DesktopOnlyNotice.svelte";
 import { hydrateAll, subscribeEvents } from "./lib/hydrate";
+import { prewarmReadyAgents } from "./lib/agentWorkspace";
 import { isWeb } from "./lib/runtime";
 import { initTheme } from "./lib/ui/theme";
 
@@ -51,6 +52,11 @@ function bootDesktop(target: HTMLElement): void {
   async function boot(): Promise<void> {
     await subscribeEvents();
     await hydrateAll();
+    // Boot pre-warm must run AFTER the first hydrate populates the agents
+    // store (App's onMount fired before `hydrateAll` resolved, so it always
+    // saw an empty agent list and never pre-warmed anything). Only the main
+    // window hosts canvases; the tray popover shares this boot path.
+    if (!isTrayPopover) void prewarmReadyAgents();
   }
   void boot();
 

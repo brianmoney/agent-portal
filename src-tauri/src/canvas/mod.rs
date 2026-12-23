@@ -58,16 +58,21 @@ pub const ACTIVITY_REPORT_CMD: &str = "plugin:agent-activity|report";
 ///     "Stop generating", localized) enabled + visible. Verified in
 ///     `dsh-client-ui-conversation` (the button is
 ///     `disabled: stopAction === void 0`, so enabled ⇔ stoppable).
-///   - OpenCode: any `data-mark=busy` (session spinner / loading tab),
-///     or a tab button with `aria-busy=true`.
+///   - OpenCode: a session tab with `data-status=busy` (a running session
+///     or a loading tab), a *visible* `data-mark=busy` (the activity ring),
+///     or a visible `aria-busy=true` control. NOTE: OpenCode renders both
+///     the busy ring and the attention dot in every tab and hides them with
+///     CSS unless the tab's `data-status` matches — querying `[data-mark]`
+///     without a visibility check matched the hidden busy ring on every
+///     page and pinned every OpenCode dot to "working".
 /// - `waiting`: a prompt that needs the user is pending.
 ///   - DSH: `[data-approval-key]` / `[data-question-key]` /
 ///     `[data-plan-review-key]` (stable data attributes in DSH's client
 ///     bundles, dsh-client-ui-approval / -user-questions).
-///   - OpenCode: a `data-mark=attention` tab dot (permission/form pending
-///     on an inactive session tab). `unread` (finished work) is not
-///     waiting. Verified live: with one session streaming and another
-///     pending permission, the DOM held both marks — busy must win.
+///   - OpenCode: a session tab with `data-status=attention` (or a visible
+///     `data-mark=attention` dot) — permission/form pending on an inactive
+///     session tab. `unread` (finished work) is not waiting. With one
+///     session streaming and another pending permission, busy must win.
 /// - `idle`: neither.
 ///
 /// Only state *changes* are reported (plus the first observation), so the
@@ -98,25 +103,51 @@ fn activity_watcher_script(agent_id: &str, kind: &AgentKind) -> String {
         }
         AgentKind::Opencode => {
             // Working beats waiting (mirrors ops::agents::refine_status):
-            // a `busy` mark anywhere means some session is streaming, even
+            // a busy tab/mark anywhere means some session is streaming, even
             // if another inactive session has a permission pending
-            // (`attention` mark). Checking attention first made the dot sit
+            // (`attention`). Checking attention first made the dot sit
             // yellow while a session was thinking whenever any other
-            // session had a pending prompt. Verified live 2026-12-22:
-            // DOM held busy@spinner-dots + attention@tab-status-dot while
-            // a session streamed. (`unread` is finished-work, not waiting.)
+            // session had a pending prompt. (`unread` is finished-work,
+            // not waiting.)
+            //
+            // CRITICAL: OpenCode's tab template always renders the busy
+            // activity ring (`data-mark=busy`) and the attention dot
+            // (`data-mark=attention`); CSS shows one only when the enclosing
+            // `[data-titlebar-tab]` has the matching `data-status`. So marks
+            // must be checked for actual visibility — a bare `[data-mark]`
+            // query matches the hidden busy ring on every page and makes
+            // every OpenCode agent look permanently "working".
             r#"
+  function visible(el) {
+    if (!el) return false;
+    try {
+      if (el.getClientRects && el.getClientRects().length === 0) return false;
+      var s = window.getComputedStyle(el);
+      return !(s.display === 'none' || s.visibility === 'hidden');
+    } catch (e) { return true; }
+  }
   function probe() {
     try {
-      var marks = document.querySelectorAll('[data-mark]');
       var waiting = false;
-      for (var i = 0; i < marks.length; i++) {
-        var m = marks[i].getAttribute('data-mark') || '';
-        if (m === 'busy') return 'working';
-        if (m === 'attention') waiting = true;
+      var tabs = document.querySelectorAll('[data-titlebar-tab][data-status]');
+      for (var i = 0; i < tabs.length; i++) {
+        var status = tabs[i].getAttribute('data-status');
+        if (status === 'busy') return 'working';
+        if (status === 'attention') waiting = true;
+      }
+      var marks = document.querySelectorAll('[data-mark]');
+      for (var j = 0; j < marks.length; j++) {
+        var m = marks[j].getAttribute('data-mark') || '';
+        if ((m === 'busy' || m === 'attention') && visible(marks[j])) {
+          if (m === 'busy') return 'working';
+          waiting = true;
+        }
       }
       if (waiting) return 'waiting';
-      if (document.querySelectorAll('[aria-busy="true"]').length > 0) return 'working';
+      var busy = document.querySelectorAll('[aria-busy="true"]');
+      for (var k = 0; k < busy.length; k++) {
+        if (visible(busy[k])) return 'working';
+      }
       return 'idle';
     } catch (e) { return null; }
   }"#
@@ -546,6 +577,157 @@ fn choose_download_path(destination: &std::path::Path) -> Option<std::path::Path
         }
     }
     dialog.save_file()
+}
+
+/// Tiny-but-real bounds for a pre-warmed (hidden) canvas: large enough that
+/// the agent page lays out at a desktop size, small enough to be unmistakable
+/// in logs. The real pane bounds are applied on the next `canvas_open` show.
+const PREWARM_WIDTH: f64 = 800.0;
+const PREWARM_HEIGHT: f64 = 600.0;
+
+/// Pre-create one agent's canvas webview and load its URL WITHOUT showing it,
+/// so switching to that agent later is a show-only operation (no page load).
+/// Used at boot for previously-ready agents. The webview is created hidden at
+/// the prewarm size; the next `canvas_open` shows it at the real pane bounds
+/// without reloading. Idempotent: an already-created webview is left alone.
+/// A failed TCP pre-probe (agent/tunnel down) is NOT an error here — pre-warm
+/// is best-effort and a down agent simply stays un-warmed; the webview is
+/// still created so its page (and any re-sign-in prompt) loads in the
+/// background and is hot once the agent comes up. The caller logs failures.
+#[tauri::command]
+pub async fn canvas_prewarm(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    agent_id: String,
+    url: String,
+) -> Result<()> {
+    let label = canvas_label(&agent_id);
+    if app.get_webview(&label).is_some() {
+        return Ok(());
+    }
+    let parsed = parse_agent_url(&url)?;
+    // Best-effort probe: loopback agents get the same fail-fast message on a
+    // real open; pre-warm just logs and proceeds so the page can still load
+    // (and retry) in the background.
+    if parsed.host_str().is_some_and(is_loopback_host) {
+        if let Err(e) = ensure_listening(&parsed).await {
+            tracing::info!(label = %label, error = %e, "canvas: pre-warm probe failed; loading anyway");
+        }
+    }
+    remember_host(&label, &parsed);
+    let window = app
+        .get_window("main")
+        .ok_or_else(|| AppError::NotFound("main window".into()))?;
+    // NOTE: do NOT call `hide_other_canvases` here. Pre-warm runs in the
+    // background (sequentially, over several seconds); hiding every other
+    // canvas on each step would hide a canvas the user opened while the
+    // pre-warm loop was still running. The new webview is hidden immediately
+    // below and nothing else needs to change visibility.
+    let nav_label = label.clone();
+    let popup_label = label.clone();
+    let popup_app = app.clone();
+    let agent_kind = state.get_agent(&agent_id).map(|agent| agent.kind);
+    let watcher = match agent_kind {
+        Some(kind @ (AgentKind::Dsh | AgentKind::Opencode)) => {
+            Some(activity_watcher_script(&agent_id, &kind))
+        }
+        _ => None,
+    };
+    if watcher.is_some() {
+        grant_activity_capability(&app, &label, &parsed);
+    }
+    window
+        .add_child(
+            WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed.clone()))
+                .initialization_script(watcher.unwrap_or_default())
+                .on_page_load(|webview, payload| {
+                    let phase = match payload.event() {
+                        PageLoadEvent::Started => "started",
+                        PageLoadEvent::Finished => "finished",
+                    };
+                    tracing::info!(
+                        label = webview.label(),
+                        url = %payload.url(),
+                        phase,
+                        "canvas: page load"
+                    );
+                })
+                .on_navigation(move |target| match nav_disposition(target, &nav_label) {
+                    NavDisposition::InCanvas => true,
+                    NavDisposition::External => {
+                        open_external(&nav_label, target);
+                        false
+                    }
+                    NavDisposition::Blocked => {
+                        tracing::warn!(
+                            label = %nav_label,
+                            url = %target,
+                            "canvas: blocked navigation"
+                        );
+                        false
+                    }
+                })
+                .on_new_window(move |url, _features| {
+                    match nav_disposition(&url, &popup_label) {
+                        NavDisposition::InCanvas => {
+                            if let Some(webview) = popup_app.get_webview(&popup_label) {
+                                if let Err(e) = webview.navigate(url) {
+                                    tracing::warn!(
+                                        label = %popup_label,
+                                        error = %e,
+                                        "canvas: could not open new-window link in canvas"
+                                    );
+                                }
+                            }
+                        }
+                        NavDisposition::External => open_external(&popup_label, &url),
+                        NavDisposition::Blocked => {
+                            tracing::warn!(
+                                label = %popup_label,
+                                url = %url,
+                                "canvas: blocked new-window request"
+                            );
+                        }
+                    }
+                    NewWindowResponse::Deny
+                })
+                .on_download(|_webview, event| match event {
+                    DownloadEvent::Requested { destination, .. } => {
+                        let suggested = destination.clone();
+                        match choose_download_path(&suggested) {
+                            Some(path) => {
+                                tracing::info!(file = %path.display(), "canvas: download destination chosen");
+                                *destination = path;
+                                true
+                            }
+                            None => {
+                                tracing::info!("canvas: download cancelled");
+                                false
+                            }
+                        }
+                    }
+                    DownloadEvent::Finished { path, success, .. } => {
+                        tracing::info!(
+                            path = ?path,
+                            success,
+                            "canvas: download finished"
+                        );
+                        true
+                    }
+                    _ => true,
+                }),
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(PREWARM_WIDTH, PREWARM_HEIGHT),
+        )
+        .map_err(|e| AppError::Internal(format!("create canvas webview: {e}")))?;
+    // Hide immediately: the webview starts visible by default.
+    if let Some(webview) = app.get_webview(&label) {
+        if let Err(e) = webview.hide() {
+            tracing::warn!(label = %label, error = %e, "canvas: pre-warm hide failed");
+        }
+    }
+    tracing::info!(label = %label, url = %parsed, "canvas: pre-warmed (hidden)");
+    Ok(())
 }
 
 /// Hide every other agent canvas webview while `keep` is the one shown. Kept

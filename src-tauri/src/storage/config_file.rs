@@ -19,7 +19,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::error::AppError;
-use crate::state::models::{AgentConfig, AppSettings, ForwardConfig, TunnelGroup, Variable};
+use crate::state::models::{
+    AgentConfig, AppSettings, ForwardConfig, TunnelGroup, Variable, WindowGeometry,
+};
 
 /// Canonical config filename in the v2 `app_config_dir` (spec 03 §7). Same name
 /// as v1 on purpose; the directory differs (handled by migration, spec 04 §12).
@@ -48,6 +50,10 @@ pub struct ConfigDocument {
     /// files, hence `default`; upstream ignores the unknown field.
     #[serde(default)]
     pub agents: Vec<AgentConfig>,
+    /// Last main-window geometry (fork extension). Absent in older/upstream
+    /// files, hence `default`; upstream ignores the unknown field.
+    #[serde(default)]
+    pub window_geometry: Option<WindowGeometry>,
     #[serde(default)]
     pub settings: AppSettings,
 }
@@ -61,6 +67,7 @@ impl Default for ConfigDocument {
             groups: Vec::new(),
             variables: Vec::new(),
             agents: Vec::new(),
+            window_geometry: None,
             settings: AppSettings::default(),
         }
     }
@@ -166,6 +173,18 @@ impl ConfigStore {
         let _guard = self.write_lock.lock().await;
         let mut doc = self.read_merge_base().await;
         doc.agents = agents;
+        doc.schema_version = SCHEMA_VERSION;
+        self.write_document_locked(&doc).await
+    }
+
+    /// Read-merge-write: replace only `windowGeometry`, preserving the rest.
+    pub async fn save_window_geometry(
+        &self,
+        geometry: Option<WindowGeometry>,
+    ) -> Result<(), AppError> {
+        let _guard = self.write_lock.lock().await;
+        let mut doc = self.read_merge_base().await;
+        doc.window_geometry = geometry;
         doc.schema_version = SCHEMA_VERSION;
         self.write_document_locked(&doc).await
     }

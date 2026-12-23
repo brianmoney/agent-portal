@@ -98,6 +98,7 @@ const SNAPSHOT: AppSnapshot = {
   ],
   agents: [],
   settings: SETTINGS,
+  windowGeometry: null,
   logs: [
     { level: "info", tunnelName: null, message: "boot", timestamp: "00:00:00" },
   ],

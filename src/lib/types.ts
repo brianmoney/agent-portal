@@ -157,6 +157,17 @@ export type AgentInput = Omit<AgentConfig, "id" | "groupId"> & {
 
 export type AgentStatus = "ready" | "needsSignIn" | "unreachable";
 
+/**
+ * Persisted main-window geometry (mirrors Rust `WindowGeometry`): logical
+ * pixels, restored before the first show. Null on first run.
+ */
+export interface WindowGeometry {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** Result of `prepare_agent` (PLAN.md §4.2). */
 export interface AgentLaunch {
   agentId: string;
@@ -276,6 +287,8 @@ export interface AppSnapshot {
   variables: Variable[];
   agents: AgentConfig[];
   settings: AppSettings;
+  /** Null on first run (window geometry persistence). */
+  windowGeometry: WindowGeometry | null;
   logs: LogEntry[];
   runtimes: [string, ForwardRuntime][];
   update: UpdateStatus;

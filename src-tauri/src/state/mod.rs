@@ -66,6 +66,7 @@ enum Section {
     Groups(Vec<TunnelGroup>),
     Variables(Vec<Variable>),
     Agents(Vec<AgentConfig>),
+    WindowGeometry(Option<models::WindowGeometry>),
 }
 
 /// A pending persistence request for the single ordered writer. `ack` (when
@@ -124,6 +125,7 @@ async fn persist_writer_loop(store: Arc<ConfigStore>, mut rx: mpsc::UnboundedRec
         let mut groups: Pending<Vec<TunnelGroup>> = Pending::default();
         let mut variables: Pending<Vec<Variable>> = Pending::default();
         let mut agents: Pending<Vec<AgentConfig>> = Pending::default();
+        let mut geometry: Pending<Option<models::WindowGeometry>> = Pending::default();
 
         let mut accept = |msg: PersistMsg| match msg.section {
             Section::Forwards(v) => forwards.accept(v, msg.ack),
@@ -131,6 +133,7 @@ async fn persist_writer_loop(store: Arc<ConfigStore>, mut rx: mpsc::UnboundedRec
             Section::Groups(v) => groups.accept(v, msg.ack),
             Section::Variables(v) => variables.accept(v, msg.ack),
             Section::Agents(v) => agents.accept(v, msg.ack),
+            Section::WindowGeometry(v) => geometry.accept(v, msg.ack),
         };
         accept(first);
         // Drain anything already queued, keeping only the newest per section.
@@ -173,6 +176,13 @@ async fn persist_writer_loop(store: Arc<ConfigStore>, mut rx: mpsc::UnboundedRec
             }
             agents.resolve(&result);
         }
+        if let Some(v) = geometry.payload.take() {
+            let result = store.save_window_geometry(v).await;
+            if let Err(e) = &result {
+                tracing::error!(error = %e, "failed to persist window geometry");
+            }
+            geometry.resolve(&result);
+        }
     }
 }
 
@@ -212,6 +222,11 @@ pub struct AppState {
     pub web_guard: crate::ops::variables::WebGuard,
     /// App settings — RAM mirror of the persisted file.
     settings: RwLock<AppSettings>,
+    /// Last main-window geometry — RAM mirror of the persisted file (fork
+    /// extension). `None` on first run / when the window was maximized at
+    /// exit (a maximized window restores at the default size at its OS
+    /// position instead — see `window::geometry`).
+    window_geometry: RwLock<Option<models::WindowGeometry>>,
     /// In-memory log ring buffer (cap 500, newest-first; not persisted). Shared
     /// with the tracing layer (spec 03 §18) so the layer's writes and the
     /// `get_logs` command's reads hit the same buffer.
@@ -286,6 +301,7 @@ impl AppState {
             canvas_working_since: RwLock::new(std::collections::HashMap::new()),
             web_guard: Default::default(),
             settings: RwLock::new(doc.settings),
+            window_geometry: RwLock::new(doc.window_geometry),
             logs,
             credentials,
             keychain_available,
@@ -318,6 +334,7 @@ impl AppState {
             canvas_working_since: RwLock::new(std::collections::HashMap::new()),
             web_guard: Default::default(),
             settings: RwLock::new(AppSettings::default()),
+            window_geometry: RwLock::new(None),
             logs,
             credentials,
             keychain_available,
@@ -561,6 +578,7 @@ impl AppState {
             variables: self.variables_snapshot(),
             agents: self.agents_snapshot(),
             settings: self.settings_snapshot(),
+            window_geometry: self.window_geometry_snapshot(),
             logs: self.logs.snapshot(),
             runtimes: self.registry.all_runtimes(),
             update,
@@ -822,6 +840,26 @@ impl AppState {
     /// Persist the current settings and await the outcome (F37).
     pub async fn persist_settings(&self) -> Result<(), AppError> {
         self.persist_section(Section::Settings(self.settings_snapshot()))
+            .await
+    }
+
+    /// Snapshot of the persisted main-window geometry.
+    pub fn window_geometry_snapshot(&self) -> Option<models::WindowGeometry> {
+        self.window_geometry.read().map(|g| *g).unwrap_or_default()
+    }
+
+    /// Replace the persisted main-window geometry in the RAM mirror.
+    /// RAM-only (pair with [`persist_window_geometry`](Self::persist_window_geometry)).
+    pub fn set_window_geometry(&self, geometry: Option<models::WindowGeometry>) {
+        if let Ok(mut g) = self.window_geometry.write() {
+            *g = geometry;
+        }
+    }
+
+    /// Persist the current window geometry and await the outcome (F37).
+    /// Fire-and-forget variant used by the debounced window-event handler.
+    pub async fn persist_window_geometry(&self) -> Result<(), AppError> {
+        self.persist_section(Section::WindowGeometry(self.window_geometry_snapshot()))
             .await
     }
 

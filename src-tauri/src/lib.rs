@@ -182,6 +182,7 @@ pub fn run() {
             crate::commands::cli_shim::uninstall_cli_shim,
             // Canvas host (spike, desktop-only)
             crate::canvas::canvas_open,
+            crate::canvas::canvas_prewarm,
             crate::canvas::canvas_set_bounds,
             crate::canvas::canvas_navigate,
             crate::canvas::canvas_close,
@@ -306,6 +307,15 @@ pub fn run() {
             // Hide-on-close intercept (spec 03 §14): the OS close button hides the
             // window and keeps the app alive in the tray; only Quit exits.
             crate::window::install_close_handler(&app.handle().clone());
+
+            // Window geometry persistence (fork extension): restore the last
+            // position/size BEFORE the first show so the user sees the window
+            // where they left it (validated + monitor-clamped in
+            // `window::geometry`; a stale off-monitor position keeps the
+            // config default instead). Applied on autostart launches too —
+            // the window is hidden but its geometry is already in place when
+            // the user later opens it.
+            crate::window::geometry::restore_window_geometry(&app.handle().clone());
 
             // First-frame visibility (spec 03 §12): a NORMAL launch shows +
             // focuses the window; an AUTOSTART (login) launch stays hidden in the

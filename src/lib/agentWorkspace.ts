@@ -203,7 +203,8 @@ export async function refreshAgentActivity(): Promise<void> {
     const rows = await getAgentActivity();
     const canvas = get(canvasActivityState);
     const next: Record<string, AgentActivityView> = {};
-    for (const row of rows) next[row.agentId] = mergeCanvasActivity(row, canvas);
+    for (const row of rows)
+      next[row.agentId] = mergeCanvasActivity(row, canvas);
     agentActivity.set(next);
   } catch {
     // Keep the last sample; dots must never flicker on a transient failure.
@@ -531,6 +532,74 @@ export async function removeAgent(agentId: string): Promise<void> {
   });
   await deleteAgent(agentId);
   void refreshAgentActivity();
+}
+
+/**
+ * Which previously-ready agents to pre-warm on boot: agents with a persisted
+ * `readyAgents` marker whose saved URL is a plain loopback/tailnet base (never
+ * a pairing link — those are run-time only). Pure + testable: the ordered
+ * result lists agent ids ready for a hidden background load. Ordering keeps
+ * config order so pre-warm is deterministic.
+ */
+export function pickPrewarmAgents(
+  all: AgentConfig[],
+  ready: Record<string, boolean>,
+  activity: Record<string, AgentActivityView>,
+): string[] {
+  const out: string[] = [];
+  for (const agent of all) {
+    if (ready[agent.id] !== true) continue;
+    // Only pre-warm an agent that answers the passive probe right now. A
+    // forward-backed agent whose tunnel is down at boot (or any unreachable
+    // agent) would otherwise background-load a connection-refused error page,
+    // and the show-only open path would keep displaying that error page
+    // instead of loading once the tunnel is up.
+    const status = activity[agent.id]?.status;
+    if (status !== "ready" && status !== "needsSignIn") continue;
+    // Strip any query/fragment defensively: a saved base URL never carries
+    // one, and a pairing link must never be re-loaded from storage.
+    let parsed: URL;
+    try {
+      parsed = new URL(agent.url);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+    if (parsed.search || parsed.hash) continue;
+    out.push(agent.id);
+  }
+  return out;
+}
+
+/**
+ * Pre-warm the canvases of previously-ready agents (hidden, background) so
+ * switching to any of them is instant. Best-effort and one-shot per boot:
+ * failures leave the agent un-warmed (the normal prepare+load path runs on
+ * click). Runs sequentially to avoid a WebView2 creation storm. Call it after
+ * the first hydrate has populated the agents store (see `main.ts` boot); it
+ * samples reachability first so only answering agents are loaded.
+ */
+export async function prewarmReadyAgents(): Promise<void> {
+  if (!canvasHost) return;
+  // Sample reachability first so only answering agents are background-loaded
+  // (see pickPrewarmAgents). A failed probe leaves the map empty, which
+  // simply skips pre-warming — the normal prepare+load path still runs.
+  await refreshAgentActivity();
+  const ids = pickPrewarmAgents(
+    get(agents),
+    get(readyAgents),
+    get(agentActivity),
+  );
+  for (const id of ids) {
+    const agent = findAgent(id);
+    if (!agent) continue;
+    try {
+      await canvasHost.prewarm(agent.id, agent.url);
+      loadedAgentIds.update((m) => ({ ...m, [id]: true }));
+    } catch {
+      // Best-effort: the agent stays un-warmed and loads on click.
+    }
+  }
 }
 
 /** Find an agent by id in the hydrated store (for rail-initiated opens). */
