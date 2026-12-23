@@ -893,3 +893,46 @@ steady-green "Ready" and the OpenCode refinement never showed.
   green. Interactive check: open a DSH agent, send a prompt (dot pulses
   green within ~2s, yellow while a permission/question card is up,
   steady green when done); same for OpenCode.
+
+### Canvas links open in the default browser (2026-12-22)
+
+Feedback: links in the canvas did nothing. Root cause: `canvas::on_navigation`
+returned `false` for every non-allowlisted host, so a clicked external
+link was silently swallowed (and a clicked `mailto:` likewise); there was
+also no `on_new_window` handler, so `target="_blank"` / `window.open(...)`
+popups from agent pages could not open anywhere.
+
+- **Disposition (`canvas/mod.rs` `nav_disposition`)**: same-agent http(s)
+  (loopback or a remembered agent/tailnet host) navigates in place as
+  before; any other http(s) host, and `mailto:`, open in the OS default
+  browser via the existing `platform::browser::open_url` (the canvas stays
+  put); everything else (`tel:`, `file:`, `javascript:`, `data:`, custom
+  schemes, credential-bearing URLs, and `mailto:` with a literal newline in
+  the query) stays blocked. The host allowlist never widens — a clicked
+  *external* link goes to the real browser instead of being followed
+  in-canvas, so agent content still cannot silently take the user
+  off-agent.
+- **Popups** (`WebviewBuilder::on_new_window`): same-agent URLs navigate
+  the canvas in place (returning `Allow` would spawn a stray native
+  window — the child webview has no window of its own); external/mailto
+  go to the default browser; the response is always `Deny` so WebView2
+  never opens a popup window. Known limit: a same-agent popup URL that
+  *redirects* off-agent is blocked by `on_navigation` rather than reaching
+  the browser (Tauri 2.11's `Webview` exposes only `navigate`, no chain
+  form).
+- **Logging**: external opens log the canvas label + scheme/host only
+  (`external_url_summary`) — paths/queries/fragments (which can carry
+  tokens) are never logged (§3.5). Blocked navigations keep their existing
+  full-URL warning (they are dropped, never followed).
+- **Tests**: `nav_disposition`/`external_url_summary` unit tests pin
+  loopback-in-canvas, remembered-tailnet-in-canvas (and no inheritance by
+  other canvases), external http(s)/mailto → browser, blocked schemes +
+  credentials + mailto-smuggle, and redaction. (`cargo test` still exits
+  `0xc0000139` here, so they compile-check only.)
+- **Verification:** `cargo fmt`, `cargo check --tests` (gui + server,
+  warning-free), `pnpm check`, `pnpm test` (275), `pnpm build` green.
+  `pnpm lint` fails on a pre-existing Prettier drift in
+  `src/lib/agentWorkspace.ts` (untouched by this change). Interactive
+  check next: in a canvas, click an external link and a `mailto:` — both
+  should open in the default browser with the canvas unmoved; click a
+  `target="_blank"` same-agent link — it should load in the canvas.

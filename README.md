@@ -134,7 +134,9 @@ Manage your SSH tunnels with ease — toggle connections on/off directly from th
   logged, emitted, or backed up, ever.
 - **Open tools stay close** — Reload, open in the system browser, paste-a-link, and close sit
   at the bottom of the Agents section while a canvas is open; downloads from agent pages get
-  a native Save-As dialog. Clicking **Agents** again returns to the card list with **+**;
+  a native Save-As dialog. Links clicked inside an agent page that leave the agent
+  (external sites, popups, `mailto:`) open in your default browser — the canvas itself
+  never navigates off-agent. Clicking **Agents** again returns to the card list with **+**;
   loaded canvases wait in the background.
 - **Stable local ports** — Forward-backed agents pin `http://127.0.0.1:<port>` (the port is
   enforced to match the forward), so cookies and DSH's authority-bound sessions survive

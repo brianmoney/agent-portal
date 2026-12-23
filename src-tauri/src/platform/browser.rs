@@ -1,7 +1,9 @@
-//! Open an agent's loopback URL in the OS default browser ("Open in browser",
-//! PLAN.md §4). Desktop host for the frontend canvas contract; a future Android
-//! app would use an Intent instead. The URL is validated by the caller
-//! (`canvas::parse_loopback_url`: http(s), loopback host, no credentials).
+//! Open a URL in the OS default browser ("Open in browser", PLAN.md §4, and
+//! links clicked inside an agent canvas that point outside the agent).
+//! Desktop host for the frontend canvas contract; a future Android app would
+//! use an Intent instead. The URL is validated by the caller
+//! (`canvas::parse_agent_url` / the canvas navigation handlers: http(s) or
+//! mailto, no embedded credentials).
 
 use crate::error::{AppError, Result};
 
