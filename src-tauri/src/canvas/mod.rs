@@ -9,12 +9,17 @@
 //! is shown). `canvas_open` only creates a webview the first time; an existing
 //! one is shown and repositioned. Reload is an explicit `canvas_navigate`.
 //! The frontend drives this through `src/lib/canvas.ts`.
+//!
+//! Links clicked inside an agent page that point outside the agent's own
+//! origin (external http(s), `target="_blank"`/`window.open` popups,
+//! `mailto:`) open in the OS default browser instead of navigating the
+//! canvas away or being silently blocked — see [`nav_disposition`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use tauri::webview::{DownloadEvent, PageLoadEvent, WebviewBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
 use crate::state::models::{AgentKind, CanvasActivity};
@@ -240,11 +245,13 @@ fn grant_activity_capability(app: &AppHandle, label: &str, agent_url: &Url) {
     }
 }
 
-/// Hosts a canvas webview may navigate to, per webview label. Populated from the
-/// URL a canvas is opened with and from each explicit `canvas_navigate` URL (a
-/// pasted pairing link may live on the agent's tailnet hostname, e.g. ohmydsh
-/// phone-pair `https://<host>/app/pair#<code>`). Loopback hosts are always
-/// allowed; agent content cannot navigate to any other external host.
+/// Hosts a canvas webview may navigate to in place, per webview label.
+/// Populated from the URL a canvas is opened with and from each explicit
+/// `canvas_navigate` URL (a pasted pairing link may live on the agent's
+/// tailnet hostname, e.g. ohmydsh phone-pair `https://<host>/app/pair#<code>`).
+/// Loopback hosts are always allowed in place; a user-clicked link to any
+/// other http(s) host (or a `mailto:`) opens in the default browser instead
+/// — see [`nav_disposition`].
 static CANVAS_ALLOWED_HOSTS: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
 
 fn allowed_hosts() -> &'static Mutex<HashMap<String, Vec<String>>> {
@@ -272,6 +279,89 @@ fn forget_hosts(label: &str) {
 
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+/// Where a navigation leaving this canvas should go:
+///
+/// - `InCanvas`: the agent's own origin (loopback or a remembered agent
+///   host) over http(s) — the page navigates in place, as before.
+/// - `External`: a link to any other http(s) host, or a `mailto:` link —
+///   open it in the OS default browser, never in the canvas. (The canvas
+///   host allowlist exists so agent content cannot silently take the user
+///   off-agent; a clicked link is the user's explicit instruction, so it
+///   goes to the real browser instead of being swallowed.)
+/// - `Blocked`: anything else (non-http(s) schemes, credential-bearing
+///   URLs) — dropped, as before.
+#[derive(Debug, PartialEq, Eq)]
+enum NavDisposition {
+    InCanvas,
+    External,
+    Blocked,
+}
+
+fn nav_disposition(target: &Url, label: &str) -> NavDisposition {
+    let has_credentials = !target.username().is_empty() || target.password().is_some();
+    match target.scheme() {
+        "http" | "https" => {
+            if has_credentials {
+                return NavDisposition::Blocked;
+            }
+            let host_allowed = target.host_str().is_some_and(|h| {
+                if is_loopback_host(h) {
+                    return true;
+                }
+                allowed_hosts()
+                    .lock()
+                    .map(|map| {
+                        map.get(label)
+                            .is_some_and(|hosts| hosts.iter().any(|a| a.eq_ignore_ascii_case(h)))
+                    })
+                    .unwrap_or(false)
+            });
+            if host_allowed {
+                NavDisposition::InCanvas
+            } else {
+                NavDisposition::External
+            }
+        }
+        // mailto: has no host/credentials; the browser/OS handler opens the
+        // user's mail app. A query carrying a literal (post-parse) newline
+        // or carriage return — an attempted header smuggle — is blocked.
+        // Every other scheme (tel:, file:, javascript:, custom app schemes,
+        // data:, blob:) stays blocked here.
+        "mailto" if target.query().is_none_or(|q| !q.contains(['\n', '\r'])) => {
+            NavDisposition::External
+        }
+        _ => NavDisposition::Blocked,
+    }
+}
+
+/// Redacted one-line description of an external URL for logs/reporting:
+/// scheme+host only for http(s) (paths/queries can carry tokens — PLAN.md
+/// §3.5: never log agent secrets); just the scheme otherwise.
+fn external_url_summary(target: &Url) -> String {
+    match target.scheme() {
+        "http" | "https" => match target.host_str() {
+            Some(host) => format!("{}://{host}", target.scheme()),
+            None => target.scheme().to_string(),
+        },
+        scheme => scheme.to_string(),
+    }
+}
+
+/// Open a link that leaves the canvas in the OS default browser.
+///
+/// The URL is logged only via [`external_url_summary`]'s redaction. Spawn
+/// failures are logged the same way — the canvas page gets no feedback
+/// either way.
+fn open_external(label: &str, target: &Url) {
+    let shown = external_url_summary(target);
+    match crate::platform::browser::open_url(target.as_str()) {
+        Ok(()) => tracing::info!(label, url = %shown, "canvas: link opened in default browser"),
+        Err(e) => {
+            tracing::warn!(label, url = %shown, error = %e, "canvas: could not open link in default browser")
+        }
+    }
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -523,6 +613,10 @@ pub async fn canvas_open(
 
     hide_other_canvases(&app, &label);
     let nav_label = label.clone();
+    // The popup handler needs its own captures: `nav_label` is moved into
+    // the navigation closure below.
+    let popup_label = label.clone();
+    let popup_app = app.clone();
     // Activity watcher for the kinds with no cookie-less status API:
     // DSH (every route behind its launch-token cookie) and OpenCode
     // (`/api/*` 401s without a session cookie — verified live). Injected
@@ -557,32 +651,63 @@ pub async fn canvas_open(
                     );
                 })
                 .on_navigation(move |target| {
-                    // Allow loopback and the agent's own host(s) (its saved
-                    // base and any pairing-link host it was explicitly
-                    // navigated to); agent content cannot navigate to any
-                    // other external host.
-                    let host_allowed = target.host_str().is_some_and(|h| {
-                        if is_loopback_host(h) {
-                            return true;
+                    // The agent's own origin (loopback or a remembered agent
+                    // host — its saved base and any pairing-link host it was
+                    // explicitly navigated to) navigates in place. A link to
+                    // anywhere else (`target` includes plain `<a href>`
+                    // clicks) opens in the OS default browser instead of
+                    // being swallowed, and the canvas stays put. Anything
+                    // else is blocked outright. See `nav_disposition`.
+                    match nav_disposition(target, &nav_label) {
+                        NavDisposition::InCanvas => true,
+                        NavDisposition::External => {
+                            open_external(&nav_label, target);
+                            false
                         }
-                        allowed_hosts()
-                            .lock()
-                            .map(|map| {
-                                map.get(&nav_label).is_some_and(|hosts| {
-                                    hosts.iter().any(|a| a.eq_ignore_ascii_case(h))
-                                })
-                            })
-                            .unwrap_or(false)
-                    });
-                    let allowed = matches!(target.scheme(), "http" | "https") && host_allowed;
-                    if !allowed {
-                        tracing::warn!(
-                            label = %nav_label,
-                            url = %target,
-                            "canvas: blocked external navigation"
-                        );
+                        NavDisposition::Blocked => {
+                            tracing::warn!(
+                                label = %nav_label,
+                                url = %target,
+                                "canvas: blocked navigation"
+                            );
+                            false
+                        }
                     }
-                    allowed
+                })
+                .on_new_window(move |url, _features| {
+                    // `target="_blank"` links and `window.open(...)`:
+                    // same-agent URLs open in this canvas (returning Allow
+                    // would spawn a stray native window — the child webview
+                    // has no window of its own — so navigate in place);
+                    // anything leaving the agent goes to the default
+                    // browser. `Deny` stops WebView2 from opening a popup.
+                    match nav_disposition(&url, &popup_label) {
+                        NavDisposition::InCanvas => {
+                            if let Some(webview) = popup_app.get_webview(&popup_label) {
+                                // Note: `Webview::navigate` (not a chain
+                                // navigate) — a same-agent URL that *redirects*
+                                // off-agent will be blocked by `on_navigation`
+                                // rather than reaching the browser. Acceptable:
+                                // only the initial URL is user-clicked here.
+                                if let Err(e) = webview.navigate(url) {
+                                    tracing::warn!(
+                                        label = %popup_label,
+                                        error = %e,
+                                        "canvas: could not open new-window link in canvas"
+                                    );
+                                }
+                            }
+                        }
+                        NavDisposition::External => open_external(&popup_label, &url),
+                        NavDisposition::Blocked => {
+                            tracing::warn!(
+                                label = %popup_label,
+                                url = %url,
+                                "canvas: blocked new-window request"
+                            );
+                        }
+                    }
+                    NewWindowResponse::Deny
                 })
                 .on_download(|_webview, event| match event {
                     DownloadEvent::Requested { destination, .. } => {
@@ -717,4 +842,111 @@ pub fn canvas_close_all(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(raw: &str) -> Url {
+        Url::parse(raw).expect("test URL must parse")
+    }
+
+    #[test]
+    fn loopback_stays_in_canvas() {
+        assert_eq!(
+            nav_disposition(
+                &url("http://127.0.0.1:43080/session/abc"),
+                "agent-canvas-test"
+            ),
+            NavDisposition::InCanvas
+        );
+        assert_eq!(
+            nav_disposition(&url("http://localhost:40576/"), "agent-canvas-test"),
+            NavDisposition::InCanvas
+        );
+    }
+
+    #[test]
+    fn remembered_tailnet_host_stays_in_canvas() {
+        let label = "agent-canvas-test-remembered";
+        let parsed = url("https://brian-desktop.mastodon-moth.ts.net/app/pair#code");
+        remember_host(label, &parsed);
+        assert_eq!(
+            nav_disposition(
+                &url("https://brian-desktop.mastodon-moth.ts.net/sessions"),
+                label
+            ),
+            NavDisposition::InCanvas
+        );
+        // A *different* label (another agent's canvas) does not inherit it.
+        assert_eq!(
+            nav_disposition(
+                &url("https://brian-desktop.mastodon-moth.ts.net/sessions"),
+                "agent-canvas-other"
+            ),
+            NavDisposition::External
+        );
+        forget_hosts(label);
+    }
+
+    #[test]
+    fn external_http_and_mailto_go_to_default_browser() {
+        assert_eq!(
+            nav_disposition(
+                &url("https://github.com/kalfian/tunnel-pilot"),
+                "agent-canvas-test"
+            ),
+            NavDisposition::External
+        );
+        assert_eq!(
+            nav_disposition(&url("mailto:owner@example.com"), "agent-canvas-test"),
+            NavDisposition::External
+        );
+        assert_eq!(
+            nav_disposition(
+                &url("mailto:owner@example.com?subject=help"),
+                "agent-canvas-test"
+            ),
+            NavDisposition::External
+        );
+    }
+
+    #[test]
+    fn other_schemes_and_credentials_are_blocked() {
+        for raw in [
+            "tel:+15551234567",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "ftp://example.com/file",
+            "https://user:pass@example.com/",
+            "https://user@example.com/",
+            // mailto with a literal newline in the query (header smuggle;
+            // the url parser accepts it unescaped into the query slice).
+            "mailto:owner@example.com?subject=a\nbcc:evil@example.com",
+        ] {
+            assert_eq!(
+                nav_disposition(&url(raw), "agent-canvas-test"),
+                NavDisposition::Blocked,
+                "{raw} must be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn external_summary_redacts_path_query_and_fragment() {
+        assert_eq!(
+            external_url_summary(&url("https://github.com/owner/repo?token=secret#frag")),
+            "https://github.com"
+        );
+        assert_eq!(
+            external_url_summary(&url("http://127.0.0.1:43080/connect?token=secret")),
+            "http://127.0.0.1"
+        );
+        assert_eq!(
+            external_url_summary(&url("mailto:owner@example.com?subject=x")),
+            "mailto"
+        );
+    }
 }
