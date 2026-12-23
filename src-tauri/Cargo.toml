@@ -87,6 +87,7 @@ getrandom = { version = "0.3", optional = true }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
+tauri-plugin-opener = { version = "=2.5.5", optional = true }
 
 # OS keychain (credentials/, M2). keyring v3 ships NO backend by default (F9):
 # each target MUST pin its native backend feature or `keychain_available()` is
@@ -144,6 +145,7 @@ gui = [
     "dep:tauri-plugin-dialog",
     "dep:rfd",
     "dep:tauri-plugin-clipboard-manager",
+    "dep:tauri-plugin-opener",
     "dep:objc2",
     "dep:mac-notification-sys",
 ]

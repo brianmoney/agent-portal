@@ -2,7 +2,7 @@ import { get } from "svelte/store";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { AgentConfig, AgentLaunch } from "./types";
 
-vi.mock("./runtime", () => ({ isWeb: false }));
+vi.mock("./runtime", () => ({ isWeb: false, isAndroid: false }));
 
 const prepareAgent = vi.fn<(id: string) => Promise<AgentLaunch>>();
 const openAgentUrl = vi.fn<(url: string) => Promise<void>>();

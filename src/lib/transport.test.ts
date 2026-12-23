@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./runtime", () => ({ isWeb: true }));
+vi.mock("./runtime", () => ({ isWeb: true, isAndroid: false }));
 
 type Transport = typeof import("./transport");
 

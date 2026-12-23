@@ -15,6 +15,7 @@
 
 // Always compiled: the core (state, SSH engine, persistence, credentials), the
 // CLI client + control socket, and the headless daemon.
+pub mod agent_url;
 pub mod boot;
 pub mod cli;
 pub mod credentials;
@@ -36,13 +37,19 @@ pub mod web;
 // Desktop-only (feature `gui`, on by default): Tauri commands, tray, window,
 // updater. `--no-default-features` builds the CLI-only binary without them
 // (spec 03 §21).
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", desktop))]
+pub mod canvas;
+#[cfg(all(feature = "gui", mobile))]
+#[path = "canvas/mobile.rs"]
 pub mod canvas;
 #[cfg(feature = "gui")]
 pub mod commands;
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", desktop))]
 pub mod tray;
-#[cfg(feature = "gui")]
+#[cfg(all(feature = "gui", desktop))]
+pub mod updater;
+#[cfg(all(feature = "gui", mobile))]
+#[path = "updater/mobile.rs"]
 pub mod updater;
 #[cfg(feature = "gui")]
 pub mod window;
@@ -78,6 +85,7 @@ fn launched_from_autostart() -> bool {
 /// The window starts hidden (`visible: false` in `tauri.conf.json`) so the app
 /// boots straight into the tray.
 #[cfg(feature = "gui")]
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Start logging before building Tauri: configured windows are created
     // during Tauri's setup, BEFORE our `.setup` hook runs, so a window/webview
@@ -87,7 +95,12 @@ pub fn run() {
     crate::logging::init_tracing();
     tracing::info!("Agent Portal v{} starting", env!("CARGO_PKG_VERSION"));
     let _ = boot_logs;
-    tauri::Builder::default()
+
+    // Desktop-only plugins (single instance, launch-at-login, self-updater) are
+    // not supported by Tauri on Android; register them only for desktop
+    // builds so the Android app shares one Rust core and command surface.
+    #[cfg(desktop)]
+    let builder = tauri::Builder::default()
         // single-instance MUST be registered first (spec 02 §8/§11). On a second
         // launch its callback runs in the already-running instance and re-shows +
         // focuses the window, emitting `window://focus` for the frontend.
@@ -106,11 +119,15 @@ pub fn run() {
                 .arg(AUTOSTART_ARG)
                 .build(),
         )
-        .plugin(tauri_plugin_notification::init())
         // Self-updater (spec 03 §16). Endpoints + the minisign public key live in
         // `tauri.conf.json` (`plugins.updater`); the private key is a CI secret
         // only. `check_update`/`install_update` drive it via `crate::updater`.
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    #[cfg(mobile)]
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+
+    builder
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         // Canvas activity reports (fork extension): the injected DSH
@@ -281,7 +298,7 @@ pub fn run() {
             // Windows named pipe would slot in behind the same `serve` shape).
             // Spawned detached and failure-tolerant: if the socket cannot be
             // bound, `serve` logs and returns — the app must still start.
-            #[cfg(unix)]
+            #[cfg(all(unix, desktop))]
             {
                 let socket_path = crate::cli::resolved_socket_path(&config_dir);
                 tauri::async_runtime::spawn(crate::cli::server::serve(state.clone(), socket_path));
@@ -294,18 +311,22 @@ pub fn run() {
             // would be hostile, so that case waits for the Settings button.
             // Blocking filesystem work, so it runs off the async runtime; any
             // failure is logged inside and never blocks startup.
-            #[cfg(unix)]
+            #[cfg(all(unix, desktop))]
             if state.settings_snapshot().auto_install_cli {
                 tauri::async_runtime::spawn_blocking(crate::cli::shim::auto_install_on_startup);
             }
 
             // Full dynamic tray (spec 03 §§10,11): count icon 1–9, per-tunnel rows
             // with Retry-on-error, conditional bulk Start/Stop All, update-notice
-            // slot; rebuilt (debounced) on `tunnel://status` changes.
+            // slot; rebuilt (debounced) on `tunnel://status` changes. Android has
+            // no system tray; the in-app UI is the whole surface there.
+            #[cfg(desktop)]
             crate::tray::setup(app, state)?;
 
             // Hide-on-close intercept (spec 03 §14): the OS close button hides the
-            // window and keeps the app alive in the tray; only Quit exits.
+            // window and keeps the app alive in the tray; only Quit exits. Mobile
+            // activities use their own lifecycle (back closes the activity).
+            #[cfg(desktop)]
             crate::window::install_close_handler(&app.handle().clone());
 
             // Window geometry persistence (fork extension): restore the last
@@ -315,6 +336,7 @@ pub fn run() {
             // config default instead). Applied on autostart launches too —
             // the window is hidden but its geometry is already in place when
             // the user later opens it.
+            #[cfg(desktop)]
             crate::window::geometry::restore_window_geometry(&app.handle().clone());
 
             // First-frame visibility (spec 03 §12): a NORMAL launch shows +

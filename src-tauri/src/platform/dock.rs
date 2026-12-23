@@ -93,7 +93,7 @@ pub fn apply_dock_policy(app: &AppHandle, window_visible: bool, show_in_dock: bo
             );
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(desktop, not(target_os = "macos")))]
     {
         let visible = taskbar_visible(window_visible, show_in_dock);
         if let Some(window) = app.get_webview_window(crate::window::MAIN_WINDOW) {
@@ -102,6 +102,11 @@ pub fn apply_dock_policy(app: &AppHandle, window_visible: bool, show_in_dock: bo
                 tracing::error!(error = %e, visible, "failed to set skipTaskbar");
             }
         }
+    }
+    #[cfg(mobile)]
+    {
+        // Android has no desktop dock/taskbar policy to apply.
+        let _ = (app, window_visible, show_in_dock);
     }
 }
 

@@ -17,7 +17,7 @@ import {
   canvasPrewarm,
   canvasSetBounds,
 } from "./ipc";
-import { isWeb } from "./runtime";
+import { isAndroid, isWeb } from "./runtime";
 import type { CanvasBounds } from "./types";
 
 export interface CanvasHost {
@@ -44,14 +44,15 @@ export interface CanvasHost {
   closeAll(): Promise<void>;
 }
 
-export const canvasHost: CanvasHost | null = isWeb
-  ? null
-  : {
-      open: (agentId, url, bounds) => canvasOpen(agentId, url, bounds),
-      prewarm: (agentId, url) => canvasPrewarm(agentId, url),
-      setBounds: (agentId, bounds) => canvasSetBounds(agentId, bounds),
-      navigate: (agentId, url) => canvasNavigate(agentId, url),
-      close: (agentId) => canvasClose(agentId),
-      hideAll: () => canvasHideAll(),
-      closeAll: () => canvasCloseAll(),
-    };
+export const canvasHost: CanvasHost | null =
+  isWeb || isAndroid
+    ? null
+    : {
+        open: (agentId, url, bounds) => canvasOpen(agentId, url, bounds),
+        prewarm: (agentId, url) => canvasPrewarm(agentId, url),
+        setBounds: (agentId, bounds) => canvasSetBounds(agentId, bounds),
+        navigate: (agentId, url) => canvasNavigate(agentId, url),
+        close: (agentId) => canvasClose(agentId),
+        hideAll: () => canvasHideAll(),
+        closeAll: () => canvasCloseAll(),
+      };

@@ -16,7 +16,7 @@ import type {
 } from "./types";
 import type { AgentActivityEvent } from "./events";
 import { canvasHost } from "./canvas";
-import { isWeb } from "./runtime";
+import { isAndroid, isWeb } from "./runtime";
 import { splitAgentUrl } from "./agentUrl";
 import { agents } from "./stores/agents";
 import {
@@ -395,7 +395,8 @@ export async function runAgent(
       httpStatus: res.httpStatus,
     });
     const openUrl = pairingUrl ?? res.url;
-    if (target === "browser") {
+    if (target === "browser" || isAndroid) {
+      agentLinkBarOpen.set(false);
       await openAgentUrl(openUrl);
       markAgentReady(agent.id);
     } else {

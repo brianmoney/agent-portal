@@ -4,7 +4,7 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
 
-vi.mock("./runtime", () => ({ isWeb: true }));
+vi.mock("./runtime", () => ({ isWeb: true, isAndroid: false }));
 
 import {
   authPhase,

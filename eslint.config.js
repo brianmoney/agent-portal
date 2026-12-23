@@ -8,7 +8,9 @@ export default tseslint.config(
   {
     ignores: [
       "dist/",
+      "dist-android/",
       "dist-web/",
+      ".tools/",
       "node_modules/",
       "src-tauri/",
       "lib/",

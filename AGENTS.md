@@ -8,8 +8,10 @@ overridden here.
 
 ## Scope and direction
 
-- **Desktop only** for the MVP (this Windows machine). **Android is a future native
-  app** that reuses the Rust core; do not add a browser portal or port
+- **Desktop (Windows) is the primary target.** **Android** is a Tauri v2 mobile
+  build (`src-tauri/gen/android`, `docs/android.md`) that reuses the Rust core and
+  the Svelte UI; the in-app canvas is still desktop-only and Android opens agents
+  in the system browser for now. Do not add a browser portal or port
   `tunnel-pilot-cli`'s daemon/web server to Windows or Android.
 - **Agent logic is Tauri-free**: CRUD, validation, launch orchestration, tunnel connect
   wait, and HTTP health probe live in `src-tauri/src/ops/agents.rs` (plain Rust, no
@@ -67,6 +69,7 @@ cargo check --manifest-path src-tauri\Cargo.toml   # verified green 2026-12-19
 cargo test --manifest-path src-tauri\Cargo.toml
 cargo clippy --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings
 pnpm tauri dev                  # run desktop app (needs WebView2 + MSVC toolchain)
+.\scripts\android-build.ps1     # Android debug APK -> dist-android/ (see docs/android.md)
 ```
 
 ## Environment caveats discovered in the spike

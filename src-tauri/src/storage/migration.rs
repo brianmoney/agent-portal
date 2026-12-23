@@ -81,8 +81,9 @@ fn v1_config_path() -> Option<PathBuf> {
         let appdata = std::env::var_os("APPDATA")?;
         v1_config_path_for(V1Os::Windows, Path::new(&appdata))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        // Linux and Android: no v1 desktop config to migrate.
         None
     }
 }

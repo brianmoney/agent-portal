@@ -150,7 +150,7 @@ pub fn show_window(app: &AppHandle) {
         // Agent Portal: the launcher window is the primary UI, so keep it in
         // the taskbar on Windows/Linux even though upstream defaults to a
         // tray-only app (`showInDock: false`) that hides the taskbar entry.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(desktop, not(target_os = "macos")))]
         if let Err(e) = window.set_skip_taskbar(false) {
             tracing::error!(error = %e, "failed to show main window in taskbar");
         }

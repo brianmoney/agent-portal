@@ -7,11 +7,24 @@
 //! corrected. `update_settings` (M4) calls [`reconcile`] again on change.
 
 use tauri::AppHandle;
+#[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
 
 /// Reconcile the OS autostart registration with the desired `launch_at_login`
 /// state. Idempotent: only enables/disables when the current state differs.
 pub fn reconcile(app: &AppHandle, launch_at_login: bool) {
+    // Mobile platforms own app startup (the OS lifecycle owns the activity);
+    // there is no desktop login item to reconcile.
+    #[cfg(mobile)]
+    {
+        let _ = (app, launch_at_login);
+    }
+    #[cfg(desktop)]
+    reconcile_desktop(app, launch_at_login);
+}
+
+#[cfg(desktop)]
+fn reconcile_desktop(app: &AppHandle, launch_at_login: bool) {
     // Never register a DEVELOPMENT build (`target\debug\agent-portal.exe`) at
     // login. A dev binary started hidden at login can stay resident without a
     // window (or fail WebView2 before the desktop is ready) and hold the app's

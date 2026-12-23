@@ -1,6 +1,15 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // Tauri's build script (gui feature) declares the `desktop`/`mobile` cfg
+    // aliases; the headless server build does not run it, but shared modules
+    // still mention those cfgs behind `feature = "gui"` guards. Declare them
+    // so the server build stays warning-free under `-D warnings`.
+    if std::env::var_os("CARGO_FEATURE_GUI").is_none() {
+        println!("cargo:rustc-check-cfg=cfg(desktop)");
+        println!("cargo:rustc-check-cfg=cfg(mobile)");
+    }
+
     // The desktop build generates the Tauri context (config, capabilities,
     // icons). The server build has no Tauri at all.
     #[cfg(feature = "gui")]
