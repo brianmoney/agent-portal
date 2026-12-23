@@ -51,7 +51,9 @@ pub fn setup(app: &App, state: Arc<AppState>) -> tauri::Result<()> {
 
     #[cfg(target_os = "macos")]
     {
-        tray = tray.icon_as_template(true);
+        // Full-colour app-icon tray glyphs: never template-flatten (see
+        // `icon::update_tray_icon`).
+        tray = tray.icon_as_template(false);
     }
 
     tray.build(app)?;
