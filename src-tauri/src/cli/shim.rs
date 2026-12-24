@@ -597,7 +597,7 @@ pub fn uninstall() -> Result<CliShimStatus, AppError> {
 
     if let Some(path) = blocked {
         return Err(AppError::InvalidInput(format!(
-            "{path} is not a Tunnel Pilot symlink; leaving it untouched"
+            "{path} is not an Agent Portal symlink; leaving it untouched"
         )));
     }
     Ok(shim_status())

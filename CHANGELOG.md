@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-24
+
+### Added
+- **Start Tailscale Serve on connect** (per-connection option) — on tunnel start, Agent Portal ensures `tailscale serve` on the SSH host exposes the agent at `https://<host>.ts.net:<remotePort>` (adopting an existing serve untouched, disconnecting does not stop it), so loopback-bound agents can be opened from the Android app as direct agents with no SSH credentials on the device. The serve URL is shown in the agent config modal.
+- **Android APK target** — Tauri v2 mobile build (`com.brianmoney.agentportal`) sharing the Rust core and Svelte UI; agents open in the system browser for now (in-app canvas is future work). Debug APKs via CI artifacts and `scripts\android-build.ps1`.
+- **Left-rail auto-hide** — after 30s idle the rail collapses to destination icons (click any icon to re-expand; chevron toggles manually; persisted). Collapsed agents show monogram tiles with group-colour edge and status badge.
+- **Boot canvas pre-warm** — previously-ready agents preload hidden at startup; window position/size persistence; working→idle "session finished" desktop notifications.
+- **DSH activity watcher** — DSH (like OpenCode) now refines its sidebar dot to working/waiting from the signed-in canvas, not just reachability.
+
+### Fixed
+- **Version drift** — the UI displayed `2.5.0` (`src/lib/version.ts`) while binaries were `2.6.0`; also corrects the stale-bundle reload check. All version sites now bump together.
+- **Canvas-exec drain** — Tailscale Serve probing no longer discards host output when the SSH channel closes without/late exit-status; operator-denied hosts now fail with the one-time `sudo tailscale set --operator=<user>` guidance.
+- **CI gates** — clippy `-D warnings` findings (gui + server), prettier `agentWorkspace.ts`, and a stale URL-validation test expectation (non-loopback http with explicit port is accepted by design).
+- **Branding** — remaining user-visible "Tunnel Pilot" strings (backup-import error, CLI not-running/error hints, shim message) now say Agent Portal; the GitHub repository About/description updated accordingly. macOS legs removed from the per-push CI gate (runner capacity; release workflow still builds them).
+
+### Notes
+- The `v2.6.0` tag predates the features above; this release is the first to contain them.
+
+## [2.6.0] - 2026-12-21
+
+### Added
+- **Agent Portal** — one-click agent launcher on top of the Tunnel Pilot tunnel engine: agents (DSH / OpenCode / web) with native per-agent webview canvases, pairing-link support, shared groups, and live activity dots. See [PLAN.md](PLAN.md).
+
 ## [2.5.0] - 2026-11-19
 
 ### Added

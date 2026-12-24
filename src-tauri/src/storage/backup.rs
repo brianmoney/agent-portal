@@ -242,7 +242,7 @@ pub fn parse_backup(bytes: &[u8]) -> Result<BackupFile, AppError> {
 
     if backup.version > BACKUP_VERSION {
         return Err(AppError::Backup(format!(
-            "backup version {} is newer than this app supports (max v{}). Please update Tunnel Pilot.",
+            "backup version {} is newer than this app supports (max v{}). Please update Agent Portal.",
             backup.version, BACKUP_VERSION
         )));
     }

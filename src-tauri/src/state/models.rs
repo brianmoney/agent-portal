@@ -202,10 +202,11 @@ pub struct ForwardInput {
     #[serde(default)]
     pub password_variable: Option<String>,
     /// When true, on tunnel (re)connect Agent Portal ensures `tailscale serve`
-    /// forwards https://<node>.ts.net:443 → http://127.0.0.1:<remote_port> on the
-    /// remote host; an already-running serve is adopted, never overwritten;
-    /// disconnect does NOT stop it (deliberate phase-1 behaviour — phone access
-    /// persists).
+    /// forwards https://<node>.ts.net:<remote_port> →
+    /// http://127.0.0.1:<remote_port> on the remote host (serving on the
+    /// agent's own port so several agents can share one host); an already
+    /// running serve for this port is adopted, never overwritten; disconnect
+    /// does NOT stop it (deliberate phase-1 behaviour — phone access persists).
     #[serde(default)]
     pub start_tailscale_serve: bool,
 }

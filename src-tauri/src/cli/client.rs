@@ -43,7 +43,7 @@ pub const EXIT_TIMEOUT: i32 = 6;
 /// Printed when the socket is absent. We never auto-launch the GUI: an agent
 /// must not silently start a desktop process.
 pub const NOT_RUNNING_HINT: &str = if cfg!(feature = "gui") {
-    "Tunnel Pilot is not running. Start it with: open -a \"Tunnel Pilot\" \
+    "Agent Portal is not running. Start it with: open -a \"Agent Portal\" \
      (or launch it from your app menu)"
 } else {
     "The tunnel-pilot-cli daemon is not running. Start it with: tunnel-pilot-cli daemon \
@@ -165,7 +165,7 @@ pub(crate) fn report_client_error(path: &Path, budget: Duration, error: ClientEr
         }
         ClientError::TimedOut => {
             eprintln!(
-                "error: Tunnel Pilot did not answer within {}s on {}",
+                "error: Agent Portal did not answer within {}s on {}",
                 budget.as_secs(),
                 path.display()
             );
@@ -176,7 +176,7 @@ pub(crate) fn report_client_error(path: &Path, budget: Duration, error: ClientEr
             EXIT_INTERNAL
         }
         ClientError::Protocol(msg) => {
-            eprintln!("error: unexpected response from Tunnel Pilot: {msg}");
+            eprintln!("error: unexpected response from Agent Portal: {msg}");
             EXIT_INTERNAL
         }
     }
