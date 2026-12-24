@@ -329,7 +329,7 @@ fn nav_disposition(target: &Url, label: &str) -> NavDisposition {
         // or carriage return — an attempted header smuggle — is blocked.
         // Every other scheme (tel:, file:, javascript:, custom app schemes,
         // data:, blob:) stays blocked here.
-        "mailto" if target.query().is_none_or(|q| !q.contains(['\n', '\r'])) => {
+        "mailto" if target.query().map_or(true, |q| !q.contains(['\n', '\r'])) => {
             NavDisposition::External
         }
         _ => NavDisposition::Blocked,
@@ -397,7 +397,7 @@ fn extract_url_token(text: &str) -> &str {
             .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
             .next()
             .unwrap_or("")
-            .trim_end_matches(|c| c == ',' || c == '.' || c == ';'),
+            .trim_end_matches([',', '.', ';']),
         _ => trimmed.split_whitespace().next().unwrap_or(""),
     }
 }
@@ -569,6 +569,9 @@ fn hide_other_canvases(app: &AppHandle, keep: &str) {
 ///   on a switch, so the agent keeps its page state.
 ///
 /// Async because `Window::add_child` and the TCP probe wait.
+// The parameter list is the IPC contract with the frontend; bundling the
+// bounds into a struct would churn every caller for a style lint.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn canvas_open(
     app: AppHandle,

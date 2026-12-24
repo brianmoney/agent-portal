@@ -821,6 +821,12 @@ mod tests {
                 .expect("tailnet path"),
             "https://brian-desktop.mastodon-moth.ts.net/admin"
         );
+        // Non-loopback http WITH an explicit port is the documented direct
+        // tailnet form (port-less non-loopback http is rejected below).
+        assert_eq!(
+            normalize_url("http://tailnet-host:43080/").expect("tailnet http+port"),
+            "http://tailnet-host:43080/"
+        );
     }
 
     #[test]
@@ -831,7 +837,7 @@ mod tests {
             "http://user:pw@127.0.0.1:43080/",
             "http://user:pw@brian-desktop.mastodon-moth.ts.net/",
             "http://127.0.0.1/",
-            "http://tailnet-host:43080/",
+            "http://tailnet-host/",
             "ftp://127.0.0.1:43080/",
         ] {
             assert!(normalize_url(bad).is_err(), "expected rejection: {bad}");
