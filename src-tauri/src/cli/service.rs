@@ -189,6 +189,7 @@ fn default_input() -> ForwardInput {
         group_id: None,
         tags: Vec::new(),
         password_variable: None,
+        start_tailscale_serve: false,
     }
 }
 

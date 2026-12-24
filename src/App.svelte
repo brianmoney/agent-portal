@@ -11,7 +11,7 @@
   } from "./lib/stores/agents";
   import { groups } from "./lib/stores/groups";
   import { updateGroup } from "./lib/ipc";
-  import { groupAgentSections } from "./lib/agentGroups";
+  import { agentMonogram, groupAgentSections } from "./lib/agentGroups";
   import { groupColorVar } from "./lib/ui/groupColors";
   import {
     activeAgentId,
@@ -53,6 +53,89 @@
   // Compact rail (icon-only) on narrow windows (spec §3 Compact < 640).
   let compact = $state(false);
   let reducedMotion = $state(false);
+
+  // User-collapsed rail: auto-hide to just the four destination icons.
+  // Clicking any of them expands the menu again; the chevron toggle at the
+  // rail foot collapses/expands explicitly. Persisted (same pattern as the
+  // former internal agent-rail preference).
+  const NAV_COLLAPSED_KEY = "agent-portal.navCollapsed";
+  function readNavCollapsed(): boolean {
+    try {
+      return window.localStorage.getItem(NAV_COLLAPSED_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+  let navCollapsed = $state(readNavCollapsed());
+  $effect(() => {
+    try {
+      window.localStorage.setItem(NAV_COLLAPSED_KEY, String(navCollapsed));
+    } catch {
+      // Storage unavailable (private mode, web sandbox) — preference is best-effort.
+    }
+  });
+
+  /** Effective icon-only mode: narrow window OR user-collapsed. */
+  const iconOnly = $derived(compact || navCollapsed);
+
+  function expandNav(): void {
+    navCollapsed = false;
+  }
+
+  function toggleNav(): void {
+    navCollapsed = !navCollapsed;
+  }
+
+  // Idle auto-collapse: after 30s with no key presses (or clicks/taps/
+  // scrolls) the rail folds to icons-only. Any such activity resets the
+  // countdown; interacting with the rail itself (or expanding it manually)
+  // restarts it from scratch.
+  const NAV_IDLE_MS = 30_000;
+  let navIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearNavIdleTimer(): void {
+    if (navIdleTimer !== null) {
+      clearTimeout(navIdleTimer);
+      navIdleTimer = null;
+    }
+  }
+
+  function armNavIdleTimer(): void {
+    clearNavIdleTimer();
+    if (navCollapsed) return;
+    navIdleTimer = setTimeout(() => {
+      navIdleTimer = null;
+      navCollapsed = true;
+    }, NAV_IDLE_MS);
+  }
+
+  function noteNavActivity(): void {
+    armNavIdleTimer();
+  }
+
+  $effect(() => {
+    // Runs on mount and whenever navCollapsed flips: expanding (manually or
+    // by clicking an icon) re-arms the countdown; collapsing disarms it.
+    void navCollapsed;
+    armNavIdleTimer();
+    const events: (keyof WindowEventMap)[] = [
+      "keydown",
+      "pointerdown",
+      "wheel",
+      "touchstart",
+      "scroll",
+    ];
+    const opts: AddEventListenerOptions = { passive: true };
+    for (const name of events) {
+      window.addEventListener(name, noteNavActivity, opts);
+    }
+    return () => {
+      for (const name of events) {
+        window.removeEventListener(name, noteNavActivity, opts);
+      }
+      clearNavIdleTimer();
+    };
+  });
   $effect(() => {
     const narrow = window.matchMedia("(max-width: 640px)");
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -129,7 +212,7 @@
     | { kind: "group"; group: TunnelGroup }
     | { kind: "agent"; agent: AgentConfig };
   const railRows = $derived.by<RailRow[]>(() => {
-    if (compact) {
+    if (iconOnly) {
       return agentSections.flatMap((section) =>
         section.agents.map((agent) => ({ kind: "agent" as const, agent })),
       );
@@ -199,20 +282,28 @@
   {/if}
 
   <div class="main">
-    <nav class="rail" class:compact aria-label="Primary">
+    <nav
+      class="rail"
+      class:compact={iconOnly}
+      class:collapsed={navCollapsed}
+      aria-label="Primary"
+    >
       <section class="agents-section" aria-label="Agents">
-        <div class="agents-head" class:compact>
+        <div class="agents-head" class:compact={iconOnly}>
           <button
             type="button"
             class="agents-title"
             class:active={$activeView === "agents"}
-            class:compact
+            class:compact={iconOnly}
             aria-label="Agents"
-            title="Agents"
-            onclick={selectAgentsFromRail}
+            title={navCollapsed ? "Agents — click to expand menu" : "Agents"}
+            onclick={() => {
+              selectAgentsFromRail();
+              expandNav();
+            }}
           >
             <Icon name="monitor" size={15} />
-            {#if !compact}
+            {#if !iconOnly}
               <span class="agents-label">Agents</span>
             {/if}
           </button>
@@ -227,7 +318,7 @@
           </button>
         </div>
 
-        <ul class="agent-list" class:compact aria-label="Agents">
+        <ul class="agent-list" class:compact={iconOnly} aria-label="Agents">
           {#each railRows as row (row.kind === "group" ? `g:${row.group.id}` : `a:${row.agent.id}`)}
             {#if row.kind === "group"}
               {@const group = row.group}
@@ -266,27 +357,48 @@
                 $readyAgents,
               )}
               {@const current = $activeAgentId === agent.id}
-              <li class="agent-item" class:compact>
+              {@const groupColor = agent.groupId
+                ? groupColorVar(
+                    $groups.find((g) => g.id === agent.groupId)?.color ?? null,
+                  )
+                : null}
+              <li class="agent-item" class:compact={iconOnly}>
                 <button
                   type="button"
                   class="agent-row"
                   class:active={current}
-                  class:compact
+                  class:compact={iconOnly}
                   aria-current={current ? "page" : undefined}
                   aria-label={`${agent.name}: ${info.label}`}
                   title={`${agent.name} — ${info.label}`}
-                  onclick={() => openAgentFromRail(agent)}
+                  onclick={() => {
+                    openAgentFromRail(agent);
+                    expandNav();
+                  }}
                 >
-                  <span
-                    class={`dot ${info.tone}`}
-                    class:pulse={info.pulse}
-                    aria-hidden="true"
-                  ></span>
-                  {#if !compact}
+                  {#if iconOnly}
+                    <span
+                      class="agent-tile"
+                      style="--tile-edge: {groupColor ?? 'transparent'}"
+                      aria-hidden="true"
+                    >
+                      <span class="agent-tile-mono">{agentMonogram(agent)}</span
+                      >
+                      <span
+                        class={`agent-tile-badge ${info.tone}`}
+                        class:pulse={info.pulse}
+                      ></span>
+                    </span>
+                  {:else}
+                    <span
+                      class={`dot ${info.tone}`}
+                      class:pulse={info.pulse}
+                      aria-hidden="true"
+                    ></span>
                     <span class="agent-name">{agent.name}</span>
                   {/if}
                 </button>
-                {#if !compact}
+                {#if !iconOnly}
                   <button
                     type="button"
                     class="agent-edit"
@@ -300,13 +412,13 @@
               </li>
             {/if}
           {/each}
-          {#if $agents.length === 0 && !compact}
+          {#if $agents.length === 0 && !iconOnly}
             <li class="agent-empty">No agents yet</li>
           {/if}
         </ul>
 
         {#if $activeAgentId}
-          <div class="canvas-tools" class:compact>
+          <div class="canvas-tools" class:compact={iconOnly}>
             <button
               type="button"
               class="tool-btn"
@@ -357,8 +469,11 @@
               label={item.label}
               active={$activeView === item.id}
               badge={item.id === "connections" ? $connectedCount : undefined}
-              {compact}
-              onclick={() => activeView.set(item.id)}
+              compact={iconOnly}
+              onclick={() => {
+                activeView.set(item.id);
+                expandNav();
+              }}
             />
           {/each}
         </div>
@@ -367,15 +482,32 @@
         <button
           type="button"
           class="palette-cue"
-          class:compact
+          class:compact={iconOnly}
           aria-label="Open command palette"
           title="Command palette (⌘K)"
           onclick={togglePalette}
         >
           <Icon name="search" size={15} />
-          {#if !compact}
+          {#if !iconOnly}
             <span class="cue-label">Search</span>
             <span class="cue-kbd mono">⌘K</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="nav-toggle"
+          class:compact={iconOnly}
+          aria-expanded={!navCollapsed}
+          aria-label={navCollapsed ? "Expand menu" : "Collapse menu"}
+          title={navCollapsed ? "Expand menu" : "Collapse menu"}
+          onclick={toggleNav}
+        >
+          <span class="nav-toggle-chev" class:collapsed={navCollapsed}>
+            <Icon name="chevron-down" size={14} />
+          </span>
+          {#if !iconOnly}
+            <span class="nav-toggle-label">Collapse menu</span>
           {/if}
         </button>
       </div>
@@ -457,6 +589,12 @@
   }
   .main:has(.rail.compact) {
     grid-template-columns: 52px 1fr;
+  }
+  /* Width animates via the grid track; respect reduced motion. */
+  @media (prefers-reduced-motion: no-preference) {
+    .main {
+      transition: grid-template-columns var(--dur-reorder) var(--ease-standard);
+    }
   }
 
   .rail {
@@ -738,6 +876,55 @@
       opacity: 0.3;
     }
   }
+  /* Collapsed-rail identity tile: monogram centre, group-colour left edge,
+     status badge on the corner. 32px fits the 52px rail with padding. */
+  .agent-tile {
+    position: relative;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-sm);
+    border: var(--border-w) solid var(--border);
+    background: var(--surface-2);
+    box-shadow: inset 3px 0 0 0 var(--tile-edge, transparent);
+  }
+  .agent-row:hover .agent-tile {
+    border-color: var(--border-strong);
+  }
+  .agent-tile-mono {
+    font-size: var(--fs-mono-sm);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    line-height: 1;
+  }
+  .agent-tile-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    width: 10px;
+    height: 10px;
+    border-radius: var(--radius-full);
+    border: 2px solid var(--bg);
+    background: var(--status-idle);
+  }
+  .agent-tile-badge.green {
+    background: var(--status-connected);
+  }
+  .agent-tile-badge.yellow {
+    background: var(--status-pending);
+  }
+  .agent-tile-badge.red {
+    background: var(--status-error);
+  }
+  .agent-tile-badge.gray {
+    background: var(--status-idle);
+  }
+  .agent-tile-badge.pulse {
+    animation: rail-dot-pulse 1.2s ease-in-out infinite;
+  }
   .canvas-tools {
     flex: none;
     width: 100%;
@@ -782,6 +969,71 @@
   }
   .rail.compact .rail-bottom {
     align-items: center;
+  }
+  .rail.collapsed {
+    align-items: center;
+  }
+  .rail.collapsed .agents-section {
+    align-items: center;
+  }
+  .rail.collapsed .agents-head {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--sp-2);
+  }
+  .rail.collapsed .agent-list {
+    align-items: center;
+  }
+  .rail.collapsed .canvas-tools {
+    flex-direction: column;
+    align-items: center;
+  }
+  .rail.collapsed .rail-bottom {
+    align-items: center;
+  }
+  .rail.collapsed .rail-items {
+    align-items: center;
+  }
+  .nav-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    width: 100%;
+    height: 30px;
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+  }
+  .nav-toggle:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .nav-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+  .nav-toggle.compact {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+  .nav-toggle-chev {
+    display: grid;
+    place-items: center;
+    /* chevron-down rotated to point left (= collapse); 180° = right (= expand) */
+    transform: rotate(90deg);
+    transition: transform var(--dur-fast) var(--ease-standard);
+  }
+  .nav-toggle-chev.collapsed {
+    transform: rotate(270deg);
+  }
+  .nav-toggle-label {
+    font-size: var(--fs-body-sm);
+    font-weight: 500;
   }
   .rail-items {
     display: flex;

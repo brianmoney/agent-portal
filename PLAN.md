@@ -564,6 +564,37 @@ Findings that changed the plan:
   canvas, deep-link shortcuts. Confirming `russh` cross-compiles for Android is a
   cheap early check.
 
+## 9b. Tailscale Serve bootstrap (phase 1, 2026-12-24)
+
+Loopback-bound agents need a bridge from the phone; on Android that bridge
+should not be an SSH tunnel (per-host SSH passwords/keys are painful to
+provision on a phone). Phase 1 adds a per-connection **`Start Tailscale
+Serve on connect`** option (`startTailscaleServe`, `#[serde(default)]` on
+`ForwardConfig`/`ForwardInput`):
+
+- On tunnel (re)connect, after SSH auth + host-key pin and still in
+  `Connecting`, the supervisor execs over the authenticated session
+  (`ssh/serve.rs`): `tailscale serve status --json`; if an endpoint already
+  serves `:<remotePort>` → `http://127.0.0.1:<remotePort>` it is **adopted
+  untouched**, otherwise `tailscale serve --bg --https=<remotePort>
+  http://127.0.0.1:<remotePort>` is started — the agent is served on its
+  own port, so several agents (e.g. multiple DSH instances) share one host
+  without colliding. (The first cut served everything on 443; a legacy 443
+  handler therefore does not count as coverage and the per-port serve is
+  started alongside it.) Missing `tailscale` binary = fatal `InvalidInput`
+  (parks the tunnel with a clear message); other failures are transient
+  `Connection` errors through the existing retry/park machinery. `Connected`
+  is emitted only once serve is up, so `prepare_agent` waits for it with no
+  extra plumbing.
+- The SSH tunnel remains the desktop data path; serve is the phone path.
+  Disconnect deliberately does **not** stop the serve (phase 1) — the serve
+  persists on the host, so the phone opens a plain direct agent
+  (`forwardId: null`, `https://<host>.ts.net:<remotePort>`) with zero SSH
+  credentials. The agent config modal shows this URL for serve-enabled
+  forwards (node name captured at ensure time, `sshHost`+port fallback).
+- Caveat: a serve origin is a new origin: DSH/OpenCode sessions do not
+  transfer from the loopback origin (one re-sign-in per origin).
+
 ## 10. Decisions log
 
 - 2026-12-19: Desktop-first fork of tunnel-pilot; Android later as a native app sharing

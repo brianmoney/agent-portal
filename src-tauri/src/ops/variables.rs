@@ -762,6 +762,7 @@ mod tests {
             group_id: None,
             tags: vec![],
             password_variable: password_variable.map(str::to_string),
+            start_tailscale_serve: false,
         }
     }
 

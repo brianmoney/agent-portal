@@ -280,6 +280,8 @@ mod tests {
             tags: vec![],
             host_key: None,
             password_variable: None,
+            start_tailscale_serve: false,
+            serve_node_name: None,
         }
     }
 

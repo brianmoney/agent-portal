@@ -12,7 +12,7 @@
     ForwardConfig,
     TunnelGroup,
   } from "../types";
-  import { splitAgentUrl } from "../agentUrl";
+  import { serveUrlForForward, splitAgentUrl } from "../agentUrl";
   import { createAgent, updateAgent } from "../ipc";
   import { pushToast } from "../ui/toast";
   import Dialog from "./ui/Dialog.svelte";
@@ -88,6 +88,13 @@
       label: `${f.name} — 127.0.0.1:${f.localPort}`,
     })),
   ]);
+
+  const selectedForward = $derived(
+    forwards.find((f) => f.id === forwardId) ?? null,
+  );
+  const serveUrl = $derived(
+    selectedForward ? serveUrlForForward(selectedForward) : null,
+  );
 
   const split = $derived(splitAgentUrl(url));
   const hasPairing = $derived(split.pairing !== null);
@@ -197,6 +204,14 @@
         with a group gives the agent the same group. Choose “None” for an agent
         already reachable at a local address.
       </p>
+      {#if serveUrl}
+        <p class="help serve" role="status">
+          Tailscale Serve: <span class="mono">{serveUrl}</span> — on tunnel start
+          the portal ensures this HTTPS address proxies to the agent on the host.
+          On the phone, add this agent as a direct agent with this URL (no forward)
+          to open it without SSH credentials.
+        </p>
+      {/if}
     </div>
 
     <div class="row">
@@ -302,6 +317,12 @@
     line-height: 1.4;
   }
   .help.pairing {
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-sm);
+    background: var(--status-pending-bg);
+    color: var(--status-pending-fg);
+  }
+  .help.serve {
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--radius-sm);
     background: var(--status-pending-bg);

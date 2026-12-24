@@ -73,6 +73,8 @@ function fwd(over: Partial<ForwardConfig>): ForwardConfig {
     tags: [],
     hostKey: null,
     passwordVariable: null,
+    startTailscaleServe: false,
+    serveNodeName: null,
     ...over,
   };
 }

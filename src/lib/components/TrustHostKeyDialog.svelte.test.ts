@@ -40,6 +40,8 @@ const FORWARD: ForwardConfig = {
     pinnedAt: "2026-10-01T09:00:00Z",
   },
   passwordVariable: null,
+  startTailscaleServe: false,
+  serveNodeName: null,
 };
 
 const MISMATCH: HostKeyMismatch = {

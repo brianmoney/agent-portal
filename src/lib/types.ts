@@ -61,12 +61,26 @@ export interface ForwardConfig {
    * never a value.
    */
   passwordVariable: string | null;
+  /**
+   * On tunnel start, make sure `tailscale serve` is running on the SSH host
+   * (https://<host>.ts.net:<remotePort> → 127.0.0.1:<remotePort> — served on
+   * the agent's own port so several agents can share one host), starting it
+   * if needed. An already-running serve is left untouched, and disconnecting
+   * does not stop it.
+   */
+  startTailscaleServe: boolean;
+  /**
+   * Serve authority (`<node>` or `<node>:<port>`) captured the last time the
+   * backend ensured the serve on the host (display-only); null until the
+   * first successful ensure. The serve URL is `https://<serveNodeName>`.
+   */
+  serveNodeName: string | null;
 }
 
 /** Create/update payload — no `id`, no live state, no secret, no pin. */
 export type ForwardInput = Omit<
   ForwardConfig,
-  "id" | "hasStoredPassword" | "hostKey"
+  "id" | "hasStoredPassword" | "hostKey" | "serveNodeName"
 >;
 
 // --- Variables (spec 03 §24, 04 §14) ---

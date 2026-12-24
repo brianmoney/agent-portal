@@ -86,6 +86,21 @@ pub struct ForwardConfig {
     /// instead of a password of its own. A name, never a value.
     #[serde(default)]
     pub password_variable: Option<String>,
+    /// When true, on tunnel (re)connect Agent Portal ensures `tailscale serve`
+    /// forwards https://<node>.ts.net:<remote_port> →
+    /// http://127.0.0.1:<remote_port> on the remote host (serving on the
+    /// agent's own port so several agents can share one host); an already
+    /// running serve for this port is adopted, never overwritten; disconnect
+    /// does NOT stop it (deliberate phase-1 behaviour — phone access persists).
+    #[serde(default)]
+    pub start_tailscale_serve: bool,
+    /// Serve authority (`<node>` or `<node>:<port>`) captured the last time
+    /// Portal ensured the serve (from the host's own `serve status`/start
+    /// output). Display-only: the serve URL is `https://<authority>`; the
+    /// frontend falls back to deriving one from `ssh_host` + `remote_port`
+    /// when this is unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serve_node_name: Option<String>,
 }
 
 fn default_ssh_port() -> u16 {
@@ -186,6 +201,13 @@ pub struct ForwardInput {
     /// in older clients' payloads, hence the default.
     #[serde(default)]
     pub password_variable: Option<String>,
+    /// When true, on tunnel (re)connect Agent Portal ensures `tailscale serve`
+    /// forwards https://<node>.ts.net:443 → http://127.0.0.1:<remote_port> on the
+    /// remote host; an already-running serve is adopted, never overwritten;
+    /// disconnect does NOT stop it (deliberate phase-1 behaviour — phone access
+    /// persists).
+    #[serde(default)]
+    pub start_tailscale_serve: bool,
 }
 
 /// A named value forwards can reference (spec 03 §24, 04 §14). A secret
