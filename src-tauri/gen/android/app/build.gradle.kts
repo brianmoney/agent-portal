@@ -45,6 +45,18 @@ android {
             }
         }
     }
+    packaging {
+        // 16 KB page-size devices require uncompressed .so entries to be
+        // 16 KB-aligned in the APK zip. Keep native libraries uncompressed
+        // (extractNativeLibs for mmap loading) and explicitly 16 KB-aligned;
+        // AGP does this for targetSdk 35+, but pin it so the check does not
+        // silently regress if other settings change.
+        jniLibs {
+            useLegacyPackaging = false
+            // Native libs are stored for the Rust core:
+            // keepDebugSymbols stays on debug only (below).
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"

@@ -26,6 +26,44 @@ On Android:
 - `tauri.android.conf.json` makes the main window visible on Android while the
   desktop window keeps its hidden-until-shown tray boot.
 
+## 16 KB page-size compatibility
+
+Android 15+ devices can boot with a 16 KB page size; they only load
+native libraries whose ELF `LOAD` segments are 16 KB-aligned and whose
+APK zip entries are 16 KB-aligned. Older builds failed the check on
+such devices ("This app isn't 16 KB compatible. ELF alignment check
+failed") even though they ran fine on 4 KB phones.
+
+The fix is one linker flag, scoped to Android targets in
+`.cargo/config.toml`:
+
+```toml
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+```
+
+(the same for `armv7-linux-androideabi`, `i686-linux-android` and
+`x86_64-linux-android`). The resulting `libtunnel_pilot_lib.so` has
+`0x4000`-aligned LOAD segments and still loads on 4 KB devices; no NDK
+upgrade is needed (NDK 27.3 already supports `-z max-page-size=16384`,
+as does the AGP 8.11 zipalign used at packaging — verified with
+`zipalign -P 16 -c`).
+
+Verify any APK before sideloading:
+
+```powershell
+# ELF: every LOAD line must end in 0x4000 (not 0x1000)
+& "$env:NDK_HOME\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe" `
+  -l src-tauri\target\aarch64-linux-android\debug\libtunnel_pilot_lib.so
+
+# Zip: stored .so entry must report OK under 16 KB page alignment
+& "$env:ANDROID_HOME\build-tools\36.0.0\zipalign.exe" -P 16 -c -v 4 `
+  dist-android\<apk>
+```
+
+CI (`.github/workflows/android-build.yml`) asserts the ELF alignment
+after every build.
+
 ## Prerequisites
 
 - JDK 17
