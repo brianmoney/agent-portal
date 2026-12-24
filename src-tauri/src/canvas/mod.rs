@@ -393,7 +393,7 @@ fn open_external(label: &str, target: &Url) {
     }
 }
 
-<fn strip_ansi(text: &str) -> String {
+fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
