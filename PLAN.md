@@ -564,6 +564,30 @@ Findings that changed the plan:
   canvas, deep-link shortcuts. Confirming `russh` cross-compiles for Android is a
   cheap early check.
 
+## 9a. Android APK scaffolding (2026-12-23)
+
+- **Build target:** `src-tauri/gen/android` is checked in (Tauri v2 mobile
+  project, package `com.brianmoney.agentportal`); `docs/android.md` documents
+  toolchain, local script, CI and release signing.
+- **Rust split:** desktop-only modules are gated by Tauri's `desktop`/`mobile`
+  cfgs where their APIs are unavailable on Android: tray, self-updater (mobile
+  stub returns no update / install unsupported), child-webview canvas (Android
+  stub opens the agent in the system browser via `tauri-plugin-opener`),
+  launch-at-login (no-op), dock/taskbar policy (no-op), CLI socket/auto-install
+  (desktop only). `lib.rs` has the `mobile_entry_point` attribute.
+- **Canvas:** Android has no in-app child-webview canvas yet; the frontend
+  detects Android (`isAndroid`) and routes agent opens to the system browser.
+  The webview system-WebView host remains the next Android feature (PLAN §9).
+- **Credentials:** the `keyring` crate has no Android backend, so Android uses
+  the existing 0600 fallback secrets file (keychain warning shown); Android
+  Keystore is still future work.
+- **Network:** the Android manifest allows cleartext only for loopback
+  (`127.0.0.1`, `localhost`) via `network_security_config.xml`; tailnet bases
+  stay HTTPS. `tauri.android.conf.json` makes the main window visible at boot.
+- **Verification (2026-12-23):** Android debug ARM64 APK built and packaged
+  (`app-universal-debug.apk`); `cargo check` desktop and Android target green;
+  interactive device test still pending.
+
 ## 9b. Tailscale Serve bootstrap (phase 1, 2026-12-24)
 
 Loopback-bound agents need a bridge from the phone; on Android that bridge

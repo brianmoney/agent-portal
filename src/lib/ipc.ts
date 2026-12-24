@@ -239,6 +239,14 @@ export const canvasOpen = (
   bounds: CanvasBounds,
 ): Promise<void> => invoke("canvas_open", { agentId, url, ...bounds });
 
+/**
+ * Pre-create an agent's canvas hidden and load its URL in the background
+ * (boot pre-warm for previously-ready agents). The next `canvasOpen` shows
+ * it without reloading.
+ */
+export const canvasPrewarm = (agentId: string, url: string): Promise<void> =>
+  invoke("canvas_prewarm", { agentId, url });
+
 export const canvasSetBounds = (
   agentId: string,
   bounds: CanvasBounds,

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-#[cfg(feature = "keychain")]
+#[cfg(all(feature = "keychain", not(target_os = "android")))]
 use keyring::{Entry, Error as KeyringError};
 
 use crate::error::AppError;
@@ -30,7 +30,7 @@ pub const KC_SERVICE: &str = if cfg!(feature = "gui") {
 
 /// Sentinel account used only by the boot-time availability probe. Namespaced
 /// so it can never collide with a real forward id (uuid).
-#[cfg(feature = "keychain")]
+#[cfg(all(feature = "keychain", not(target_os = "android")))]
 const PROBE_ACCOUNT: &str = "__probe__.keychain_available";
 
 /// A password store keyed by account name. Abstracts the real OS keychain so
@@ -49,7 +49,7 @@ pub trait KeychainBackend: Send + Sync {
 
 /// The production backend: the `keyring` crate with the per-target native
 /// backend selected in `Cargo.toml`.
-#[cfg(feature = "keychain")]
+#[cfg(all(feature = "keychain", not(target_os = "android")))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeyringBackend;
 
@@ -58,10 +58,10 @@ pub struct KeyringBackend;
 /// unavailable and every secret takes the 0600 fallback-file route — exactly
 /// what a headless Linux host without Secret Service gets at runtime anyway
 /// (spec 03 §9, §21).
-#[cfg(not(feature = "keychain"))]
+#[cfg(any(not(feature = "keychain"), target_os = "android"))]
 pub use NullBackend as KeyringBackend;
 
-#[cfg(feature = "keychain")]
+#[cfg(all(feature = "keychain", not(target_os = "android")))]
 impl KeyringBackend {
     fn entry(account: &str) -> Result<Entry, AppError> {
         Entry::new(KC_SERVICE, account)
@@ -69,7 +69,7 @@ impl KeyringBackend {
     }
 }
 
-#[cfg(feature = "keychain")]
+#[cfg(all(feature = "keychain", not(target_os = "android")))]
 impl KeychainBackend for KeyringBackend {
     fn set(&self, account: &str, secret: &str) -> Result<(), AppError> {
         Self::entry(account)?

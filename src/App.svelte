@@ -231,6 +231,8 @@
 
   let activityTimer: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
+    // Boot pre-warm runs from `main.ts` after the first hydrate lands (the
+    // agents store is empty here); see `prewarmReadyAgents`.
     void refreshAgentActivity();
     activityTimer = setInterval(() => void refreshAgentActivity(), 5000);
   });

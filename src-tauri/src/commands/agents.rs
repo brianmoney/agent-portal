@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::error::AppError;
 use crate::ops::agents as ops;
@@ -56,9 +56,9 @@ pub async fn prepare_agent(
 /// a pasted pairing link) in the OS default browser. Same validation as the
 /// canvas: never opens a non-http(s) or credential-bearing URL.
 #[tauri::command]
-pub fn open_agent_url(url: String) -> Result<(), AppError> {
+pub fn open_agent_url(app: AppHandle, url: String) -> Result<(), AppError> {
     let parsed = crate::canvas::parse_agent_url(&url)?;
-    crate::platform::browser::open_url(parsed.as_str())
+    crate::platform::browser::open_url_with_app(&app, parsed.as_str())
 }
 
 /// `get_agent_activity` — passive per-agent activity for the sidebar dots.

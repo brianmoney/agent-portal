@@ -582,6 +582,39 @@ pub struct UpdateStatus {
     pub error: Option<String>,
 }
 
+/// Persisted main-window geometry (logical pixels, monitor-clamped on
+/// restore): the last position/size the window had, restored before the first
+/// show of the next boot. Public UI state, never a secret. Carried in the
+/// config document (`windowGeometry`) — NOT in backups, which only cover
+/// forwards/groups/variables.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl WindowGeometry {
+    /// Sanity bounds for a persisted geometry: finite numbers, a sane window
+    /// size (the frontend minimum is 560×480 per `tauri.conf.json`), and
+    /// coordinates within a generous desktop-probing band. Anything else is
+    /// discarded on restore rather than trusted blindly.
+    pub fn is_sane(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width >= 560.0
+            && self.height >= 480.0
+            && self.width <= 16384.0
+            && self.height <= 16384.0
+            && self.x.abs() <= 65536.0
+            && self.y.abs() <= 65536.0
+    }
+}
+
 /// One-shot boot/rehydrate snapshot returned by `app_hydrate` (spec 04 §8). The
 /// frontend fully rehydrates from this on window show — it holds no
 /// authoritative state of its own (spec 02 §5).
@@ -594,6 +627,10 @@ pub struct AppSnapshot {
     pub agents: Vec<AgentConfig>,
     pub settings: AppSettings,
     pub logs: Vec<LogEntry>,
+    /// Persisted main-window geometry (`None` on first run). The frontend
+    /// restores a pre-warmed canvas's bounds preference from this too.
+    #[serde(default)]
+    pub window_geometry: Option<WindowGeometry>,
     /// `(forwardId, runtime)` pairs for every currently-live tunnel.
     pub runtimes: Vec<(String, ForwardRuntime)>,
     pub update: UpdateStatus,
@@ -646,6 +683,25 @@ mod tests {
         assert_eq!(parsed.theme_mode, defaults.theme_mode);
         assert_eq!(parsed.launch_at_login, defaults.launch_at_login);
         assert_eq!(parsed.auto_reconnect, defaults.auto_reconnect);
+    }
+
+    #[test]
+    fn window_geometry_sanity_bounds() {
+        let ok = WindowGeometry {
+            x: 100.0,
+            y: -50.0,
+            width: 860.0,
+            height: 640.0,
+        };
+        assert!(ok.is_sane());
+        // Below the window minimum, non-finite, or absurd coordinates: rejected.
+        assert!(!WindowGeometry { width: 100.0, ..ok }.is_sane());
+        assert!(!WindowGeometry { x: f64::NAN, ..ok }.is_sane());
+        assert!(!WindowGeometry {
+            x: 1_000_000.0,
+            ..ok
+        }
+        .is_sane());
     }
 
     #[test]

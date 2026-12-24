@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+pub mod geometry;
+
 use crate::events;
 use crate::state::AppState;
 
@@ -148,7 +150,7 @@ pub fn show_window(app: &AppHandle) {
         // Agent Portal: the launcher window is the primary UI, so keep it in
         // the taskbar on Windows/Linux even though upstream defaults to a
         // tray-only app (`showInDock: false`) that hides the taskbar entry.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(desktop, not(target_os = "macos")))]
         if let Err(e) = window.set_skip_taskbar(false) {
             tracing::error!(error = %e, "failed to show main window in taskbar");
         }
@@ -187,6 +189,11 @@ fn state_show_in_dock(app: &AppHandle) -> bool {
 /// this drops the taskbar entry.
 pub fn hide_window(app: &AppHandle) {
     tracing::info!("hiding main window to tray");
+    // Persist geometry now (hide is a strong "user is done positioning"
+    // signal; the debounce may not have fired yet). Capture MUST read the
+    // window before it hides — a hidden window still reports position/size on
+    // Windows, but reading first is the safe order on every platform.
+    geometry::capture_and_persist(app);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.hide();
     }
@@ -210,10 +217,18 @@ pub fn install_close_handler(app: &AppHandle) {
     };
     let handle = app.clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            // Intercept: hide instead of closing so the tray app persists.
-            api.prevent_close();
-            hide_window(&handle);
+        match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                // Intercept: hide instead of closing so the tray app persists.
+                api.prevent_close();
+                hide_window(&handle);
+            }
+            // Geometry persistence: debounce move/resize bursts into one
+            // config write (see `window::geometry`).
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                geometry::schedule_capture(&handle);
+            }
+            _ => {}
         }
     });
 }
@@ -225,6 +240,9 @@ pub fn install_close_handler(app: &AppHandle) {
 /// The CLI control socket is unlinked first (best effort) so the next launch
 /// binds a clean path instead of probing a dead one (spec 03 §20).
 pub fn quit_app(app: &AppHandle) {
+    // Final geometry capture before teardown (the async persist below races
+    // the exit, but the ordered writer drains queued messages first).
+    geometry::capture_and_persist(app);
     remove_control_socket(app);
     let handle = app.clone();
     let state = match app.try_state::<Arc<AppState>>() {

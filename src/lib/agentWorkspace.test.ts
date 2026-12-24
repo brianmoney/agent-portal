@@ -2,7 +2,7 @@ import { get } from "svelte/store";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { AgentConfig, AgentLaunch } from "./types";
 
-vi.mock("./runtime", () => ({ isWeb: false }));
+vi.mock("./runtime", () => ({ isWeb: false, isAndroid: false }));
 
 const prepareAgent = vi.fn<(id: string) => Promise<AgentLaunch>>();
 const openAgentUrl = vi.fn<(url: string) => Promise<void>>();
@@ -17,9 +17,11 @@ vi.mock("./ipc", () => ({
 
 const canvasOpen = vi.fn();
 const canvasNavigate = vi.fn();
+const canvasPrewarm = vi.fn();
 vi.mock("./canvas", () => ({
   canvasHost: {
     open: (...a: unknown[]) => canvasOpen(...a),
+    prewarm: (...a: unknown[]) => canvasPrewarm(...a),
     navigate: (...a: unknown[]) => canvasNavigate(...a),
     close: vi.fn(),
     setBounds: vi.fn(),
@@ -37,6 +39,8 @@ import {
   canvasActivityState,
   launchingAgentIds,
   loadedAgentIds,
+  pickPrewarmAgents,
+  prewarmReadyAgents,
   refreshAgentActivity,
   runAgent,
   setCanvasBounds,
@@ -190,6 +194,103 @@ describe("switchToLoadedAgent", () => {
 
     expect(prepareAgent).toHaveBeenCalledTimes(1);
     expect(canvasNavigate).toHaveBeenCalledWith(agentA.id, pairing);
+  });
+});
+
+// Boot pre-warm: previously-ready agents get a hidden background load so a
+// later switch is show-only; anything else (never-loaded, bad URL, a URL
+// carrying a query/fragment — i.e. a pairing link shape) is skipped.
+describe("prewarmReadyAgents / pickPrewarmAgents", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    loadedAgentIds.set({});
+    activeAgentId.set(null);
+    agentActivity.set({});
+    canvasPrewarm.mockResolvedValue(undefined);
+  });
+
+  function row(
+    agentId: string,
+    status: AgentActivityView["status"],
+  ): AgentActivityView {
+    return { agentId, status, httpStatus: 200, error: null };
+  }
+
+  it("picks only reachable ready agents with clean http(s) base URLs, in order", () => {
+    const pairLinked: AgentConfig = {
+      ...agentB,
+      id: "agent-c",
+      url: "http://127.0.0.1:40560/?token=once",
+    };
+    const badScheme: AgentConfig = {
+      ...agentB,
+      id: "agent-d",
+      url: "ftp://127.0.0.1:21/",
+    };
+    const down: AgentConfig = {
+      ...agentB,
+      id: "agent-e",
+      url: "http://127.0.0.1:40565/",
+    };
+    const all = [agentA, agentB, pairLinked, badScheme, down];
+    const ready = {
+      [agentA.id]: true,
+      [pairLinked.id]: true,
+      [badScheme.id]: true,
+      [down.id]: true,
+    };
+    const activity = {
+      [agentA.id]: row(agentA.id, "ready"),
+      [pairLinked.id]: row(pairLinked.id, "needsSignIn"),
+      [badScheme.id]: row(badScheme.id, "ready"),
+      [down.id]: row(down.id, "tunnelDown"),
+    };
+    // agentB was never marked ready; pairLinked carries a query (pairing
+    // link), badScheme is not http(s), and down is unreachable (tunnel down)
+    // — all skipped. needsSignIn still counts as reachable (cookie-less 401).
+    expect(pickPrewarmAgents(all, ready, activity)).toEqual([agentA.id]);
+  });
+
+  it("prewarms each picked agent and marks it loaded without navigating", async () => {
+    const { agents } = await import("./stores/agents");
+    const { readyAgents } = await import("./agentWorkspace");
+    agents.set([agentA, agentB]);
+    readyAgents.set({ [agentA.id]: true });
+    getAgentActivity.mockResolvedValue([row(agentA.id, "ready")]);
+
+    await prewarmReadyAgents();
+
+    expect(canvasPrewarm).toHaveBeenCalledTimes(1);
+    expect(canvasPrewarm).toHaveBeenCalledWith(agentA.id, agentA.url);
+    expect(get(loadedAgentIds)[agentA.id]).toBe(true);
+    expect(get(loadedAgentIds)[agentB.id]).toBeUndefined();
+    expect(get(activeAgentId)).toBeNull();
+  });
+
+  it("skips a ready agent that is unreachable at boot (tunnel still down)", async () => {
+    const { agents } = await import("./stores/agents");
+    const { readyAgents } = await import("./agentWorkspace");
+    agents.set([agentA]);
+    readyAgents.set({ [agentA.id]: true });
+    getAgentActivity.mockResolvedValue([row(agentA.id, "tunnelDown")]);
+
+    await prewarmReadyAgents();
+
+    expect(canvasPrewarm).not.toHaveBeenCalled();
+    expect(get(loadedAgentIds)[agentA.id]).toBeUndefined();
+  });
+
+  it("swallows prewarm failures (agent stays un-warmed)", async () => {
+    const { agents } = await import("./stores/agents");
+    const { readyAgents } = await import("./agentWorkspace");
+    agents.set([agentA]);
+    readyAgents.set({ [agentA.id]: true });
+    getAgentActivity.mockResolvedValue([row(agentA.id, "ready")]);
+    canvasPrewarm.mockRejectedValue(new Error("down"));
+
+    await prewarmReadyAgents();
+
+    expect(get(loadedAgentIds)[agentA.id]).toBeUndefined();
   });
 });
 

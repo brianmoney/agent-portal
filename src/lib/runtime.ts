@@ -13,3 +13,10 @@
 
 export const isWeb: boolean =
   typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window);
+
+/**
+ * Android native shell (Tauri mobile). The desktop child-webview canvas is
+ * not available there; agent opens hand off to the system browser instead.
+ */
+export const isAndroid: boolean =
+  typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);

@@ -27,7 +27,7 @@
   import { groupAgentSections } from "../agentGroups";
   import { groupColorVar } from "../ui/groupColors";
   import { canvasHost } from "../canvas";
-  import { isWeb } from "../runtime";
+  import { isAndroid, isWeb } from "../runtime";
   import {
     activeAgentId,
     agentLaunchState,
@@ -388,17 +388,19 @@
                         disabled={busy || isWeb}
                         onclick={() => void runAgent(agent, "canvas")}
                       >
-                        Open in canvas
+                        {isAndroid ? "Open" : "Open in canvas"}
                       </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        iconLeft="play"
-                        disabled={busy}
-                        onclick={() => void runAgent(agent, "browser")}
-                      >
-                        Open
-                      </Button>
+                      {#if !isAndroid}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          iconLeft="play"
+                          disabled={busy}
+                          onclick={() => void runAgent(agent, "browser")}
+                        >
+                          Open
+                        </Button>
+                      {/if}
                       <span class="spacer"></span>
                       <Button
                         variant="ghost"

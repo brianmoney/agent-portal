@@ -14,9 +14,10 @@ import {
   canvasHideAll,
   canvasNavigate,
   canvasOpen,
+  canvasPrewarm,
   canvasSetBounds,
 } from "./ipc";
-import { isWeb } from "./runtime";
+import { isAndroid, isWeb } from "./runtime";
 import type { CanvasBounds } from "./types";
 
 export interface CanvasHost {
@@ -26,6 +27,11 @@ export interface CanvasHost {
    * navigating/reloading it.
    */
   open(agentId: string, url: string, bounds: CanvasBounds): Promise<void>;
+  /**
+   * Pre-create (hidden) and load an agent's canvas in the background so a
+   * later `open` is show-only. Boot pre-warm for previously-ready agents.
+   */
+  prewarm(agentId: string, url: string): Promise<void>;
   /** Move/resize an agent's canvas as the host layout changes. */
   setBounds(agentId: string, bounds: CanvasBounds): Promise<void>;
   /** Explicitly load a URL in the agent's canvas (Reload / pairing link). */
@@ -38,13 +44,15 @@ export interface CanvasHost {
   closeAll(): Promise<void>;
 }
 
-export const canvasHost: CanvasHost | null = isWeb
-  ? null
-  : {
-      open: (agentId, url, bounds) => canvasOpen(agentId, url, bounds),
-      setBounds: (agentId, bounds) => canvasSetBounds(agentId, bounds),
-      navigate: (agentId, url) => canvasNavigate(agentId, url),
-      close: (agentId) => canvasClose(agentId),
-      hideAll: () => canvasHideAll(),
-      closeAll: () => canvasCloseAll(),
-    };
+export const canvasHost: CanvasHost | null =
+  isWeb || isAndroid
+    ? null
+    : {
+        open: (agentId, url, bounds) => canvasOpen(agentId, url, bounds),
+        prewarm: (agentId, url) => canvasPrewarm(agentId, url),
+        setBounds: (agentId, bounds) => canvasSetBounds(agentId, bounds),
+        navigate: (agentId, url) => canvasNavigate(agentId, url),
+        close: (agentId) => canvasClose(agentId),
+        hideAll: () => canvasHideAll(),
+        closeAll: () => canvasCloseAll(),
+      };

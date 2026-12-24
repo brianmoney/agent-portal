@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./runtime", () => ({ isWeb: false }));
+vi.mock("./runtime", () => ({ isWeb: false, isAndroid: false }));
 const tauriInvoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }));
 

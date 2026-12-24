@@ -328,12 +328,12 @@ the plain variables' current values.
 
 | Command | Signature | Triggered by |
 |---------|-----------|--------------|
-| `app_hydrate` | `() -> AppSnapshot` | frontend boot — one call returns forwards+groups+variables+settings+logs+runtime+update status |
+| `app_hydrate` | `() -> AppSnapshot` | frontend boot — one call returns forwards+groups+variables+settings+`windowGeometry`+logs+runtime+update status |
 | `show_window` | `() -> ()` | tray "Open" |
 | `hide_window` | `() -> ()` | custom close button |
 | `quit_app` | `() -> ()` | tray "Quit" / palette |
 
-`AppSnapshot` = `{ forwards, groups, settings, logs, runtimes: Vec<(String, ForwardRuntime)>, update: UpdateStatus, keychain_available: bool }`.
+`AppSnapshot` = `{ forwards, groups, settings, windowGeometry: Option<WindowGeometry>, logs, runtimes: Vec<(String, ForwardRuntime)>, update: UpdateStatus, keychain_available: bool }`.
 `keychain_available` drives the plaintext-fallback warning UI.
 
 ### 6.9 Variables (`commands/variables.rs`, 03 §24)
