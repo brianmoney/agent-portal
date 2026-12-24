@@ -25,6 +25,7 @@ use crate::error::AppError;
 use crate::ssh::client::{self, Session};
 use crate::ssh::forward::{spawn_forward_conn, ForwardFailSignal, MAX_FORWARD_FAILURES};
 use crate::ssh::reconnect::backoff;
+use crate::ssh::serve::{self, EnsureOutcome};
 use crate::ssh::stats::StatsInner;
 use crate::state::models::{ForwardConfig, ForwardStatus, TunnelStats};
 use crate::state::tunnel_registry::TunnelHandle;
@@ -525,6 +526,43 @@ async fn bind_connect_auth(
         .await
         {
             tracing::warn!(tunnel = %cfg.id, error = %e, "could not persist the pinned host key");
+        }
+    }
+    // Phase 1: ensure `tailscale serve` on the remote host before the accept
+    // loop starts — the session is still exclusively owned here. Errors
+    // propagate so the existing fatal/transient machinery handles them
+    // (InvalidInput parks; Connection retries, then parks).
+    if cfg.start_tailscale_serve {
+        match serve::ensure_tailscale_serve(&session, cfg).await {
+            Ok(result) => {
+                match result.outcome {
+                    EnsureOutcome::AlreadyServing => {
+                        tracing::info!(
+                            tunnel = %cfg.id,
+                            host = %cfg.ssh_host,
+                            remote_port = cfg.remote_port,
+                            "tailscale serve already running for this port — adopted"
+                        );
+                    }
+                    EnsureOutcome::Started => {
+                        tracing::info!(
+                            tunnel = %cfg.id,
+                            host = %cfg.ssh_host,
+                            remote_port = cfg.remote_port,
+                            "tailscale serve started (https :443 -> 127.0.0.1 remote port)"
+                        );
+                    }
+                }
+                if let Some(authority) = result.authority {
+                    if let Err(e) =
+                        crate::ops::forwards::remember_serve_node_name(state, &cfg.id, authority)
+                            .await
+                    {
+                        tracing::warn!(tunnel = %cfg.id, error = %e, "could not persist tailscale serve authority");
+                    }
+                }
+            }
+            Err(e) => return Err(e),
         }
     }
     Ok((listener, session))

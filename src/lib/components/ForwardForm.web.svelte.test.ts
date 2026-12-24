@@ -125,6 +125,8 @@ describe("ForwardForm — web mode", () => {
         pinnedAt: null,
       },
       passwordVariable: "DB_PASS",
+      startTailscaleServe: false,
+      serveNodeName: null,
     };
     render(ForwardForm, {
       props: { mode: "edit", forward: existing, onClose: vi.fn() },

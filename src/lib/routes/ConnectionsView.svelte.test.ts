@@ -86,6 +86,8 @@ function mk(id: string, name: string, groupId: string | null): ForwardConfig {
     tags: [],
     hostKey: null,
     passwordVariable: null,
+    startTailscaleServe: false,
+    serveNodeName: null,
   };
 }
 

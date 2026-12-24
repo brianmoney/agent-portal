@@ -50,6 +50,9 @@ fn config_from_input(
         tags: input.tags,
         host_key,
         password_variable: input.password_variable,
+        start_tailscale_serve: input.start_tailscale_serve,
+        // Display-only capture; set by the engine after a successful ensure.
+        serve_node_name: None,
     }
 }
 
@@ -72,6 +75,7 @@ pub fn input_from_config(cfg: &ForwardConfig) -> ForwardInput {
         group_id: cfg.group_id.clone(),
         tags: cfg.tags.clone(),
         password_variable: cfg.password_variable.clone(),
+        start_tailscale_serve: cfg.start_tailscale_serve,
     }
 }
 
@@ -400,6 +404,27 @@ pub async fn mark_password_stored(
     Ok(())
 }
 
+/// Remember the MagicDNS node name a serve ensure reported (display-only).
+/// No-op when the forward is gone or the name is unchanged.
+pub async fn remember_serve_node_name(
+    state: &Arc<AppState>,
+    id: &str,
+    node_name: String,
+) -> Result<(), AppError> {
+    let Some(mut cfg) = state.get_config(id) else {
+        return Ok(());
+    };
+    if cfg.serve_node_name.as_deref() == Some(node_name.as_str()) {
+        return Ok(());
+    }
+    tracing::info!(forward_id = %id, node = %node_name, "remembered tailscale node name");
+    cfg.serve_node_name = Some(node_name);
+    state.upsert_config(cfg);
+    state.persist_forwards().await?;
+    state.emit_forwards_changed();
+    Ok(())
+}
+
 // --- Host keys (spec 03 §23) ---
 
 fn now_rfc3339() -> String {
@@ -569,6 +594,8 @@ mod tests {
             tags: vec![],
             host_key: None,
             password_variable: None,
+            start_tailscale_serve: false,
+            serve_node_name: None,
         }
     }
 
@@ -717,6 +744,7 @@ mod tests {
             group_id: None,
             tags: vec![],
             password_variable: None,
+            start_tailscale_serve: false,
         };
         let updated = update(&state, "live".into(), input).await.expect("update");
 

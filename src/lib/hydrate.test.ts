@@ -84,6 +84,8 @@ const SNAPSHOT: AppSnapshot = {
       tags: [],
       hostKey: null,
       passwordVariable: null,
+      startTailscaleServe: false,
+      serveNodeName: null,
     },
   ],
   groups: [{ id: "g1", name: "prod", color: null, order: 0, collapsed: false }],

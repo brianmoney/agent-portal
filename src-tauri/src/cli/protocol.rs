@@ -425,6 +425,8 @@ pub(crate) fn sample_config(id: &str, name: &str) -> ForwardConfig {
         tags: vec!["prod".into()],
         host_key: None,
         password_variable: None,
+        start_tailscale_serve: false,
+        serve_node_name: None,
     }
 }
 

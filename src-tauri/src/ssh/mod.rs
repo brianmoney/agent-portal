@@ -11,6 +11,7 @@ pub mod engine;
 pub mod forward;
 pub mod health;
 pub mod reconnect;
+pub mod serve;
 pub mod stats;
 pub mod wake;
 

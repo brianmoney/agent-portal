@@ -32,6 +32,7 @@ function validForm(over: Partial<ForwardFormValues> = {}): ForwardFormValues {
     // Default to a valid single auth method so the base form is valid; auth
     // tests override this explicitly.
     password: "hunter2",
+    startTailscaleServe: false,
     ...over,
   };
 }
@@ -200,7 +201,10 @@ function fwd(over: Partial<ForwardConfig>): ForwardConfig {
     tags: [],
     hostKey: null,
     passwordVariable: null,
+    startTailscaleServe: false,
     ...over,
+    // Partial spreads can widen this to undefined; pin the default.
+    serveNodeName: over.serveNodeName ?? null,
   };
 }
 

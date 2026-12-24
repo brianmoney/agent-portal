@@ -669,9 +669,9 @@ impl AppState {
                     activity,
                 },
             );
-            if let Some(name) = finished_name {
+            if let Some(_name) = finished_name {
                 #[cfg(feature = "gui")]
-                crate::platform::notify::notify_agent_finished(self, &name);
+                crate::platform::notify::notify_agent_finished(self, &_name);
             }
         }
     }
@@ -893,6 +893,8 @@ mod tests {
             tags: vec![],
             host_key: None,
             password_variable: None,
+            start_tailscale_serve: false,
+            serve_node_name: None,
         }
     }
 

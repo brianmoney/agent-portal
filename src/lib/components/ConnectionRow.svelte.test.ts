@@ -42,6 +42,8 @@ const FORWARD: ForwardConfig = {
   tags: [],
   hostKey: null,
   passwordVariable: null,
+  startTailscaleServe: false,
+  serveNodeName: null,
 };
 
 const STATS: TunnelStats = {

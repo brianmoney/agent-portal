@@ -156,6 +156,8 @@ describe("ForwardForm — host key pin", () => {
       pinnedAt: "2026-10-01T09:00:00Z",
     },
     passwordVariable: null,
+    startTailscaleServe: false,
+    serveNodeName: null,
   };
 
   function hostKeyGroup(): HTMLElement {
@@ -340,6 +342,8 @@ describe("ForwardForm — variables (spec 03 §24)", () => {
     tags: [],
     hostKey: null,
     passwordVariable: "DB_PASS",
+    startTailscaleServe: false,
+    serveNodeName: null,
   };
 
   function authGroup(): HTMLElement {

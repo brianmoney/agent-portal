@@ -12,6 +12,14 @@ On Android:
 - SSH passwords fall back to the 0600 secrets file when no OS keychain is
   available (the UI shows the existing warning). Android Keystore is still a
   future task;
+- Recommended path for loopback-bound agents: enable **Start Tailscale
+  Serve on connect** on the connection (desktop). On tunnel start Portal
+  ensures `tailscale serve` on the host points
+  `https://<host>.ts.net:<agentPort>` at the agent's loopback port (adopting
+  an existing serve untouched), and the serve keeps running after
+  disconnect. On the phone, add that agent as a **direct** agent
+  (`https://<host>.ts.net:<agentPort>`, no forward) — no SSH credentials on
+  the device, just the official Tailscale app signed in. See `PLAN.md` §9b;
 - the release manifest allows cleartext HTTP only for `127.0.0.1` / `localhost`
   (`gen/android/app/src/main/res/xml/network_security_config.xml`); tailnet
   agent bases stay HTTPS;
