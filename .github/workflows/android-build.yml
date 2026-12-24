@@ -29,6 +29,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default package list includes `tools`, removed from
+          # current SDK repositories — cmdline-tools 16 exits 1 on it. Only
+          # the bootstrap is needed here; the next step installs the rest.
+          packages: cmdline-tools
 
       - name: Install Android SDK packages
         run: |
