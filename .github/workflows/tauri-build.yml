@@ -25,7 +25,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # macOS runners are chronically capacity-starved (jobs sit queued,
+        # then GitHub cancels them unacquired) — excluded from this gate
+        # until that clears; tauri-release still builds macOS on tags.
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -116,7 +119,8 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, features: "server" }
-          - { os: macos-latest, features: "server,keychain" }
+          # macOS server,keychain leg dropped with the build matrix above
+          # (runner capacity); tauri-release still builds it on tags.
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
