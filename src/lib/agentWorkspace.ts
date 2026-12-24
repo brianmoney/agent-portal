@@ -203,7 +203,8 @@ export async function refreshAgentActivity(): Promise<void> {
     const rows = await getAgentActivity();
     const canvas = get(canvasActivityState);
     const next: Record<string, AgentActivityView> = {};
-    for (const row of rows) next[row.agentId] = mergeCanvasActivity(row, canvas);
+    for (const row of rows)
+      next[row.agentId] = mergeCanvasActivity(row, canvas);
     agentActivity.set(next);
   } catch {
     // Keep the last sample; dots must never flicker on a transient failure.

@@ -59,8 +59,7 @@ fn normalize_url(raw: &str) -> Result<String, AppError> {
     };
     if let Some(end) = trimmed.find(|c: char| c.is_whitespace()) {
         let cut = &trimmed[..end];
-        trimmed =
-            cut.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | '"' | '\'' | ')' | ']'));
+        trimmed = cut.trim_end_matches([',', '.', ';', '"', '\'', ')', ']']);
     }
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_string()
@@ -497,11 +496,11 @@ async fn probe_with(
 /// Two passive surfaces:
 /// - **OpenCode** HTTP (`GET /api/session/active` + `/api/permission/request`
 ///   + `/api/form`, `{"data":…}` envelope). NOTE: verified live 2026-12-22
-///   that `/api/*` returns **401** without the session cookie on the
-///   deployed server (the earlier "cookie-less 200" no longer holds), so
-///   this probe alone can never refine the dot there — the canvas watcher
-///   below is now the primary signal for OpenCode too, with HTTP kept as
-///   a secondary source when it does answer.
+///     that `/api/*` returns **401** without the session cookie on the
+///     deployed server (the earlier "cookie-less 200" no longer holds), so
+///     this probe alone can never refine the dot there — the canvas watcher
+///     below is now the primary signal for OpenCode too, with HTTP kept as
+///     a secondary source when it does answer.
 /// - **Canvas watcher** (DSH + OpenCode): the signed-in canvas runs an
 ///   injected DOM watcher (`canvas::activity_watcher_script`) that reports
 ///   working/waiting/idle back over IPC into [`AppState::canvas_activity`].

@@ -354,7 +354,7 @@ pub struct AgentLaunch {
 /// `working` / `waiting` are kind-aware refinements for agents whose server
 /// exposes a passive status surface (today: OpenCode's `GET /api/session/active`
 /// + permission/form lists). They only ever *refine* a reachable agent — a
-/// failed status read falls back to `ready`, never the other way round.
+///   failed status read falls back to `ready`, never the other way round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentActivityStatus {
