@@ -40,6 +40,8 @@ const FORWARD: ForwardConfig = {
     pinnedAt: null,
   },
   passwordVariable: "DB_PASS",
+  startTailscaleServe: false,
+  serveNodeName: null,
 };
 
 const MISMATCH: HostKeyMismatch = {

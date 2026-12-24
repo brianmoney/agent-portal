@@ -35,6 +35,7 @@
   import Select from "./ui/Select.svelte";
   import SegmentedControl from "./ui/SegmentedControl.svelte";
   import TagPill from "./ui/TagPill.svelte";
+  import Toggle from "./ui/Toggle.svelte";
   import HostKeyFingerprint from "./HostKeyFingerprint.svelte";
   import { tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -85,6 +86,7 @@
   let remotePort = $state(c ? String(c.remotePort) : "");
   let keepAliveIntervalSec = $state(String(c?.keepAliveIntervalSec ?? 30));
   let keepAliveMaxCount = $state(String(c?.keepAliveMaxCount ?? 5));
+  let startTailscaleServe = $state(c?.startTailscaleServe ?? false);
   let groupId = $state<string | null>(c?.groupId ?? null);
   let tags = $state<string[]>(c?.tags ? [...c.tags] : []);
   let tagDraft = $state("");
@@ -215,6 +217,7 @@
     password: authMode === "password" ? password : "",
     hasStoredPassword: authMode === "password" ? hadStoredPassword : false,
     passwordVariable: authMode === "variable" ? passwordVariable : null,
+    startTailscaleServe,
     variables: $variables,
   });
 
@@ -237,6 +240,7 @@
       keepAliveIntervalSec !== String(c?.keepAliveIntervalSec ?? 30) ||
       keepAliveMaxCount !== String(c?.keepAliveMaxCount ?? 5) ||
       groupId !== (c?.groupId ?? null) ||
+      startTailscaleServe !== (c?.startTailscaleServe ?? false) ||
       tags.join(" ") !== (c?.tags ?? []).join(" "),
   );
 
@@ -285,6 +289,7 @@
       tags,
       passwordVariable:
         authMode === "variable" ? passwordVariable.trim() || null : null,
+      startTailscaleServe,
     };
   }
 
@@ -921,6 +926,28 @@
         />
         <p class="hint">Drop the tunnel after this many missed keep-alives.</p>
       </div>
+
+      <p class="overline group-head">Tailscale Serve</p>
+      <div class="row">
+        <div class="toggle-row">
+          <Toggle
+            checked={startTailscaleServe}
+            ariaLabel="Start Tailscale Serve on connect"
+            onchange={(v) => (startTailscaleServe = v)}
+          />
+          <span class="lbl">Start Tailscale Serve on connect</span>
+        </div>
+        <p class="hint">
+          On tunnel start, Portal checks <span class="mono"
+            >tailscale serve</span
+          >
+          on the host and starts it if needed (https://&lt;host&gt;.ts.net:&lt;remotePort&gt;
+          → 127.0.0.1:&lt;remotePort&gt;, so several agents can share one host). An
+          already-running serve is left untouched, and disconnecting does not stop
+          it — useful for reaching this agent from the Android app without SSH credentials
+          on the phone.
+        </p>
+      </div>
     </div>
 
     <!-- Submit lives in the footer; this hidden button lets Enter submit. -->
@@ -972,6 +999,11 @@
     font-size: var(--fs-body);
     font-weight: 500;
     color: var(--text);
+  }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
   }
   .grid-2 {
     display: grid;

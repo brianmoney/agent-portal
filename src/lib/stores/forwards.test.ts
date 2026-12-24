@@ -36,6 +36,8 @@ function makeForward(id: string, name = id): ForwardConfig {
     tags: [],
     hostKey: null,
     passwordVariable: null,
+    startTailscaleServe: false,
+    serveNodeName: null,
   };
 }
 

@@ -55,6 +55,8 @@ export interface ForwardFormValues {
   hasStoredPassword?: boolean;
   /** Secret variable used as the password (variable auth mode); null = none. */
   passwordVariable?: string | null;
+  /** Start `tailscale serve` on the host when this tunnel connects. */
+  startTailscaleServe: boolean;
   /**
    * Known variables. When given, username references and the password
    * variable are checked against them; omitted = template syntax only.

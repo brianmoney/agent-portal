@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitAgentUrl } from "./agentUrl";
+import { serveUrlForForward, splitAgentUrl } from "./agentUrl";
 
 describe("splitAgentUrl", () => {
   it("keeps a plain loopback base URL and normalises localhost", () => {
@@ -144,6 +144,61 @@ describe("splitAgentUrl", () => {
       pairing: null,
       invalid: false,
     });
+  });
+
+  it("derives the serve URL: captured authority wins, DNS sshHost falls back with the agent port", () => {
+    expect(
+      serveUrlForForward({
+        startTailscaleServe: true,
+        sshHost: "aspereo-gpu",
+        remotePort: 43080,
+        serveNodeName: "aspereo-gpu.mastodon-moth.ts.net:43080",
+      }),
+    ).toBe("https://aspereo-gpu.mastodon-moth.ts.net:43080");
+    expect(
+      serveUrlForForward({
+        startTailscaleServe: true,
+        sshHost: "aspereo-gpu.mastodon-moth.ts.net",
+        remotePort: 40576,
+        serveNodeName: null,
+      }),
+    ).toBe("https://aspereo-gpu.mastodon-moth.ts.net:40576");
+    // Port 443 is the implied default and stays elided.
+    expect(
+      serveUrlForForward({
+        startTailscaleServe: true,
+        sshHost: "aspereo-gpu.mastodon-moth.ts.net",
+        remotePort: 443,
+        serveNodeName: null,
+      }),
+    ).toBe("https://aspereo-gpu.mastodon-moth.ts.net");
+  });
+
+  it("shows no serve URL when disabled, or the host is an IP literal", () => {
+    expect(
+      serveUrlForForward({
+        startTailscaleServe: false,
+        sshHost: "aspereo-gpu.mastodon-moth.ts.net",
+        remotePort: 43080,
+        serveNodeName: "aspereo-gpu.mastodon-moth.ts.net:43080",
+      }),
+    ).toBeNull();
+    expect(
+      serveUrlForForward({
+        startTailscaleServe: true,
+        sshHost: "100.103.120.10",
+        remotePort: 43080,
+        serveNodeName: null,
+      }),
+    ).toBeNull();
+    expect(
+      serveUrlForForward({
+        startTailscaleServe: true,
+        sshHost: "fd7a:115c:a1e0::2637:780c",
+        remotePort: 43080,
+        serveNodeName: null,
+      }),
+    ).toBeNull();
   });
 
   it("rejects missing-port loopback, credentialed, non-http and malformed links", () => {

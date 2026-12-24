@@ -54,6 +54,8 @@ function mk(
     tags: [],
     hostKey: null,
     passwordVariable: null,
+    startTailscaleServe: false,
+    serveNodeName: null,
   };
 }
 

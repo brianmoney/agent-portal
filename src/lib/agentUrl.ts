@@ -179,3 +179,34 @@ export function splitAgentUrl(raw: string): SplitAgentUrl {
     deepLink: false,
   };
 }
+
+/** Minimal forward shape for serve-URL derivation (display only). */
+export interface ServeForwardLike {
+  startTailscaleServe: boolean;
+  sshHost: string;
+  remotePort: number;
+  serveNodeName?: string | null;
+}
+
+/**
+ * Display URL for a forward's ensured `tailscale serve`
+ * (`https://<node>[:<remotePort>]` — the agent is served on its own port so
+ * several agents can share one host), or `null` when the forward does not
+ * start a serve or no node name can be known. Prefers the authority the
+ * backend captured from the host; falls back to a DNS-looking sshHost plus
+ * this forward's remote port (an IP or bastion alias proves nothing, so
+ * those yield `null` until the first successful ensure captures the real
+ * name).
+ */
+export function serveUrlForForward(f: ServeForwardLike): string | null {
+  if (!f.startTailscaleServe) return null;
+  const captured = f.serveNodeName?.trim();
+  if (captured) return `https://${captured}`;
+  const host = f.sshHost.trim();
+  if (!host || /\s/.test(host)) return null;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return null; // IPv4 literal
+  if (host.includes(":")) return null; // IPv6 literal (or host:port sloppiness)
+  return f.remotePort === 443
+    ? `https://${host}`
+    : `https://${host}:${f.remotePort}`;
+}

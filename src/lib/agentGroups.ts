@@ -39,3 +39,54 @@ export function groupAgentSections(
 export function agentsInOrder(sections: AgentGroupSection[]): AgentConfig[] {
   return sections.flatMap((section) => section.agents);
 }
+
+/** Lowercase filler words skipped when picking monogram letters. */
+const MONOGRAM_SKIP = new Set([
+  "a",
+  "an",
+  "the",
+  "of",
+  "on",
+  "in",
+  "to",
+  "at",
+  "by",
+  "for",
+  "and",
+  "or",
+  "my",
+]);
+
+/**
+ * One- or two-letter identity for the collapsed (icon-only) rail tile.
+ * Takes the first letter of the first two "significant" words — acronyms
+ * and capitalised words count in their own right ("DSH — knowledge-forge"
+ * → "DK", "KF TikTok Marketing" → "KT"); common lowercase connectors
+ * ("a", "the", "of", …) are skipped ("the big one" → "BO"). Falls back to
+ * the kind initial (D/O/W) when nothing usable remains.
+ */
+export function agentMonogram(
+  agent: Pick<AgentConfig, "name" | "kind">,
+): string {
+  const kindInitial =
+    agent.kind === "dsh" ? "D" : agent.kind === "opencode" ? "O" : "W";
+  const words = agent.name.split(/[^A-Za-z0-9]+/).filter((w) => w.length > 0);
+  const significant = words.filter(
+    (w) =>
+      !MONOGRAM_SKIP.has(w.toLowerCase()) &&
+      (w.length >= 2 || /[A-Z0-9]/.test(w[0] ?? "") || /[A-Z]/.test(w)),
+  );
+  const nonStopwords = words.filter((w) => !MONOGRAM_SKIP.has(w.toLowerCase()));
+  const pool =
+    significant.length > 0
+      ? significant
+      : nonStopwords.length > 0
+        ? nonStopwords
+        : words;
+  const initials = pool
+    .slice(0, 2)
+    .map((w) => (w[0] ?? "").toUpperCase())
+    .filter((c) => c.length > 0);
+  const joined = initials.join("");
+  return joined.length > 0 ? joined : kindInitial;
+}

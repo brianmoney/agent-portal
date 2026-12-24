@@ -345,6 +345,8 @@ fn base_config(id: &str, local_port: u16, ssh_port: u16, remote_port: u16) -> Fo
         tags: vec![],
         host_key: None,
         password_variable: None,
+        start_tailscale_serve: false,
+        serve_node_name: None,
     }
 }
 

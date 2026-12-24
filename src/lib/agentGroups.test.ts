@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { agentsInOrder, groupAgentSections } from "./agentGroups";
+import {
+  agentMonogram,
+  agentsInOrder,
+  groupAgentSections,
+} from "./agentGroups";
 import type { AgentConfig, TunnelGroup } from "./types";
 
 function group(
@@ -65,6 +69,30 @@ describe("groupAgentSections", () => {
     expect(sections).toHaveLength(1);
     expect(sections[0].group).toBeNull();
     expect(sections[0].agents).toHaveLength(2);
+  });
+
+  it("derives monograms: acronyms and separators count, connectors skip", () => {
+    const named = (name: string, kind: AgentConfig["kind"] = "web") => ({
+      name,
+      kind,
+    });
+    // The app's real naming shapes.
+    expect(agentMonogram(named("DSH — knowledge-forge", "dsh"))).toBe("DK");
+    expect(agentMonogram(named("KF TikTok Marketing"))).toBe("KT");
+    expect(agentMonogram(named("KF Admin UI"))).toBe("KA");
+    // Single-word and single-letter names.
+    expect(agentMonogram(named("Ohmydsh"))).toBe("O");
+    expect(agentMonogram(named("a"))).toBe("A");
+    // Short lowercase connectors are skipped; later words still count.
+    expect(agentMonogram(named("the big one"))).toBe("BO");
+    expect(agentMonogram(named("my ai box"))).toBe("AB");
+    // Digits are significant; mixed case uppercases.
+    expect(agentMonogram(named("43080 dsh", "dsh"))).toBe("4D");
+    expect(agentMonogram(named("opencode", "opencode"))).toBe("O");
+    // Empty / punctuation-only names fall back to the kind initial.
+    expect(agentMonogram(named("", "dsh"))).toBe("D");
+    expect(agentMonogram(named("— —", "web"))).toBe("W");
+    expect(agentMonogram(named("  ", "opencode"))).toBe("O");
   });
 
   it("omits the Ungrouped section when every agent is in a shared group", () => {
