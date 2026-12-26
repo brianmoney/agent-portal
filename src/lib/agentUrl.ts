@@ -42,6 +42,15 @@ function isLoopbackHost(hostname: string): boolean {
   return h === "127.0.0.1" || h === "localhost" || h === "::1";
 }
 
+/** Tailscale MagicDNS names (`<host>.<tailnet>.ts.net`). Serve on these is
+ * TLS-only: a plaintext http:// request earns "400 Client sent an HTTP
+ * request to an HTTPS server", so http bases for ts.net hosts are upgraded
+ * to https (pairing links copied from a loopback `dsh web` line otherwise
+ * save a permanently-broken http://…ts.net:port base). */
+function isTailnetHost(hostname: string): boolean {
+  return cleanHost(hostname).endsWith(".ts.net");
+}
+
 function originRoot(url: URL): URL {
   const base = new URL(url.toString());
   base.pathname = "/";
@@ -141,6 +150,11 @@ export function splitAgentUrl(raw: string): SplitAgentUrl {
   }
 
   const normalised = new URL(parsed.toString());
+  // Tailnet (Serve) hosts are TLS-only — upgrade http bases (and pairing
+  // links) to https so probes and opens don't earn Serve's plaintext-400.
+  if (normalised.protocol === "http:" && isTailnetHost(normalised.hostname)) {
+    normalised.protocol = "https:";
+  }
   if (normalised.hostname.toLowerCase() === "localhost") {
     normalised.hostname = "127.0.0.1";
   }

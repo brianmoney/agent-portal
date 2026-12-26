@@ -38,5 +38,30 @@ if ($missing.Count -gt 0) {
 }
 
 $env:ANDROID_NDK_HOME = $env:NDK_HOME
+# NDK clang wrappers (aarch64-linux-android24-clang.cmd etc.) must be on PATH:
+# cc-rs (aws-lc-sys via russh) and the Rust Android linker need them. The
+# Tauri CLI sets this up for `tauri android build`, but a bare cargo build
+# for an Android target fails without it. Prepending the toolchain bin is
+# idempotent and harmless for desktop commands.
+$ndkBin = Join-Path $env:NDK_HOME 'toolchains\llvm\prebuilt\windows-x86_64\bin'
+if ((Test-Path $ndkBin) -and ($env:PATH -notlike "*$ndkBin*")) {
+    $env:PATH = "$ndkBin;$env:PATH"
+}
+# Rust's default Android linker is `cc`, which does not exist here; point
+# each target at its NDK clang wrapper (API 24 == minSdk). `tauri android
+# build` sets these itself, but a plain `cargo build --target
+# aarch64-linux-android` needs them. Only set when unset.
+$linkerMap = @{
+    'AARCH64_LINUX_ANDROID'   = 'aarch64-linux-android24-clang.cmd'
+    'ARMV7_LINUX_ANDROIDEABI' = 'armv7-linux-androideabi24-clang.cmd'
+    'I686_LINUX_ANDROID'      = 'i686-linux-android24-clang.cmd'
+    'X86_64_LINUX_ANDROID'    = 'x86_64-linux-android24-clang.cmd'
+}
+foreach ($key in $linkerMap.Keys) {
+    $var = "CARGO_TARGET_${key}_LINKER"
+    if (-not (Get-Variable -Name $var -ValueOnly -ErrorAction SilentlyContinue)) {
+        Set-Item -Path "Env:$var" -Value $linkerMap[$key]
+    }
+}
 $env:PATH = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:NDK_HOME;$env:PATH"
 Write-Host "Android env ready (JAVA_HOME=$env:JAVA_HOME, ANDROID_HOME=$env:ANDROID_HOME, NDK_HOME=$env:NDK_HOME)"

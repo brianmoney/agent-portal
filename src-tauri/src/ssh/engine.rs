@@ -46,6 +46,14 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// `Msg::Disconnect` only queues on the session's channel, but a wedged session
 /// must never let teardown stall past cancel latency.
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Upper bound on awaiting the supervisor's `JoinHandle` during disconnect
+/// (F21 port release). Cancel-aware supervisor paths end within ~1s (F32), but
+/// a wedged non-cancellable russh call must not stall `disconnect_forward`
+/// forever — it sits BEFORE the agent-launch tunnel wait's timeout, so an
+/// unbounded join strands `prepare_agent` (and the UI spinner) indefinitely.
+/// On expiry the task is aborted; its listener/session drop in-task and the
+/// local port frees as the runtime unwinds it.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the supervisor should do after a session teardown.
 enum Flow {
@@ -204,8 +212,22 @@ pub async fn disconnect_forward(
 
     // Take the handle out and await the supervisor so cleanup is deterministic
     // BEFORE the entry disappears (F21) — the port is released before removal.
+    // Bounded (JOIN_TIMEOUT): a supervisor wedged in a non-cancellable russh
+    // call must never stall the caller forever; abort it instead.
     if let Some(handle) = state.registry.remove(id) {
-        let _ = handle.join.await;
+        // Keep an AbortHandle copy: `timeout` moves the JoinHandle, so the
+        // abort path needs its own handle to the same task.
+        let abort = handle.join.abort_handle();
+        match timeout(JOIN_TIMEOUT, handle.join).await {
+            Ok(_) => {}
+            Err(_) => {
+                tracing::warn!(
+                    tunnel = %id,
+                    "supervisor did not exit within {JOIN_TIMEOUT:?}; aborting it"
+                );
+                abort.abort();
+            }
+        }
         handle.stats.mark_disconnected();
     }
 

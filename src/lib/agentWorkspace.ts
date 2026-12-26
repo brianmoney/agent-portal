@@ -50,6 +50,32 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * Reject if `promise` does not settle within `ms`. The backend bounds its
+ * waits (tunnel 15s + probe 5s; Android browser handoff 10s), but a wedged
+ * IPC call must never leave the launch spinner running forever — the launch
+ * guard would also keep the agent un-clickable until app restart. 30s covers
+ * the worst-case backend path (15s tunnel wait + 5s probe + slack).
+ */
+function withLaunchTimeout<T>(promise: Promise<T>, ms = 30_000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("The agent launch timed out. Try again.")),
+      ms,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 function readReadyAgents(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(READY_KEY);
@@ -377,7 +403,7 @@ export async function runAgent(
   canvasError.set("");
   setLaunch(agent.id, { phase: "preparing" });
   try {
-    const res = await prepareAgent(agent.id);
+    const res = await withLaunchTimeout(prepareAgent(agent.id));
     if (res.agentStatus === "unreachable") {
       setLaunch(agent.id, {
         phase: "unreachable",
@@ -397,7 +423,7 @@ export async function runAgent(
     const openUrl = pairingUrl ?? res.url;
     if (target === "browser" || isAndroid) {
       agentLinkBarOpen.set(false);
-      await openAgentUrl(openUrl);
+      await withLaunchTimeout(openAgentUrl(openUrl), 15_000);
       markAgentReady(agent.id);
     } else {
       agentLinkBarOpen.set(false);

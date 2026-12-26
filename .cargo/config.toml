@@ -1,0 +1,21 @@
+# Android 16 KB page-size compatibility
+# (https://developer.android.com/guide/practices/page-sizes).
+#
+# Devices booted with a 16 KB page size can only load ELFs whose LOAD
+# segments are 16 KB-aligned. Rust's Android targets link with the
+# default 4 KB max-page-size, so libtunnel_pilot_lib.so fails the
+# "16 KB compatible" check on such devices. Passing
+# -Wl,-z,max-page-size=16384 to the linker makes every LOAD segment
+# 0x4000-aligned; the resulting .so still loads fine on 4 KB devices.
+# Scoped to Android targets only, so desktop builds are unaffected.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.i686-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

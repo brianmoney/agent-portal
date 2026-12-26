@@ -77,6 +77,20 @@ jobs:
           export ANDROID_NDK_HOME="$NDK_HOME"
           pnpm tauri android build --apk --debug --target aarch64
 
+      # 16 KB page-size devices (Android 15+) reject APKs whose .so LOAD
+      # segments are not 16 KB-aligned. .cargo/config.toml passes
+      # -Wl,-z,max-page-size=16384; fail CI if that ever regresses.
+      - name: Verify 16 KB ELF alignment
+        run: |
+          SO=$(find src-tauri/target/aarch64-linux-android -name 'libtunnel_pilot_lib.so' | head -1)
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -l "$SO" | grep -E '^[[:space:]]*LOAD' | grep -vq '0x1000' || {
+            echo "::error::libtunnel_pilot_lib.so LOAD segments are not 16 KB-aligned"
+            "$READELF" -l "$SO" | grep LOAD
+            exit 1
+          }
+          echo "16 KB alignment OK: $SO"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
