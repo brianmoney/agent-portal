@@ -55,10 +55,15 @@ pub async fn prepare_agent(
 /// `open_agent_url` — open an http(s) agent URL (loopback or tailnet host, or
 /// a pasted pairing link) in the OS default browser. Same validation as the
 /// canvas: never opens a non-http(s) or credential-bearing URL.
+///
+/// `async` on purpose: on Android the opener dispatch blocks on a callback
+/// delivered via the main thread, so it must run off the IPC thread under a
+/// timeout (`open_url_with_app_async`) — a sync command here deadlocked the
+/// launch on device (spinner forever, browser never opened).
 #[tauri::command]
-pub fn open_agent_url(app: AppHandle, url: String) -> Result<(), AppError> {
+pub async fn open_agent_url(app: AppHandle, url: String) -> Result<(), AppError> {
     let parsed = crate::canvas::parse_agent_url(&url)?;
-    crate::platform::browser::open_url_with_app(&app, parsed.as_str())
+    crate::platform::browser::open_url_with_app_async(&app, parsed.as_str()).await
 }
 
 /// `get_agent_activity` — passive per-agent activity for the sidebar dots.

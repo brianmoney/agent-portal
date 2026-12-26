@@ -47,7 +47,7 @@ pub async fn canvas_open(
     _height: f64,
 ) -> Result<()> {
     let parsed = parse_agent_url(&url)?;
-    crate::platform::browser::open_url_with_app(&app, parsed.as_str())
+    crate::platform::browser::open_url_with_app_async(&app, parsed.as_str()).await
 }
 
 #[tauri::command]
@@ -63,9 +63,9 @@ pub fn canvas_set_bounds(
 }
 
 #[tauri::command]
-pub fn canvas_navigate(app: AppHandle, _agent_id: String, url: String) -> Result<()> {
+pub async fn canvas_navigate(app: AppHandle, _agent_id: String, url: String) -> Result<()> {
     let parsed = parse_agent_url(&url)?;
-    crate::platform::browser::open_url_with_app(&app, parsed.as_str())
+    crate::platform::browser::open_url_with_app_async(&app, parsed.as_str()).await
 }
 
 #[tauri::command]
