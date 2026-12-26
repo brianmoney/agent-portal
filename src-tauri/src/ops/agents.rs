@@ -81,6 +81,20 @@ fn normalize_url(raw: &str) -> Result<String, AppError> {
             "agent URL must not embed credentials".into(),
         ));
     }
+    // Tailnet (Tailscale Serve) hosts are TLS-only: a plaintext http:// base
+    // provokes Serve's "400 Client sent an HTTP request to an HTTPS server"
+    // on every probe/open. Upgrade http→https for `*.ts.net` hosts (covers
+    // pairing links copied from a loopback `dsh web` line with the host
+    // swapped, and hand-edited configs). Mirrors `splitAgentUrl` in
+    // src/lib/agentUrl.ts.
+    if parsed.scheme() == "http"
+        && parsed
+            .host_str()
+            .map(|h| h.to_ascii_lowercase().ends_with(".ts.net"))
+            .unwrap_or(false)
+    {
+        let _ = parsed.set_scheme("https");
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| AppError::InvalidInput("agent URL has no host".into()))?
@@ -427,6 +441,40 @@ fn status_word(status: ForwardStatus) -> &'static str {
     }
 }
 
+/// Build the probe HTTP client.
+///
+/// A preconfigured rustls TLS config with the bundled Mozilla roots is
+/// load-bearing on Android: reqwest's default TLS path uses
+/// `rustls-platform-verifier`, which PANICS ("Expect
+/// rustls-platform-verifier to be initialized") unless the app initializes it
+/// via JNI + a Kotlin shim — nothing here does, so the default path kills the
+/// probe task on every HTTPS (e.g. Tailscale Serve `*.ts.net`) request and
+/// the launch hangs. (reqwest's `tls_certs_only` builder was tried first, but
+/// it takes DER certs while `webpki-roots` exposes trust anchors; the
+/// preconfigured-config path consumes the anchors directly.) Applied on all
+/// platforms so behavior is identical everywhere.
+fn probe_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // Explicit provider: `ClientConfig::builder()` resolves the *process*
+    // default crypto provider, which panics when tree-wide feature
+    // unification enables both `ring` and `aws-lc-rs` (ambiguous). Naming
+    // the provider here sidesteps that entirely.
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("invalid TLS versions for the health probe: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_backend_preconfigured(tls)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// Probe `GET <origin><healthPath>` once (PLAN.md §4.2 step 2):
 /// 2xx/3xx → ready; 401/403 → needs sign-in; anything else → unreachable.
 async fn probe(base: &Url, health_path: &str) -> (AgentStatus, Option<u16>, Option<String>) {
@@ -443,12 +491,7 @@ async fn probe_with(
     url.set_query(None);
     url.set_fragment(None);
 
-    let client = match reqwest::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match probe_client(timeout) {
         Ok(c) => c,
         Err(e) => {
             return (
@@ -529,12 +572,7 @@ async fn refine_status(
     if kind == AgentKind::Dsh {
         return canvas_refined.unwrap_or(fallback);
     }
-    let client = match reqwest::Client::builder()
-        .timeout(ACTIVITY_PROBE_TIMEOUT)
-        .connect_timeout(ACTIVITY_PROBE_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match probe_client(ACTIVITY_PROBE_TIMEOUT) {
         Ok(c) => c,
         Err(_) => return canvas_refined.unwrap_or(fallback),
     };
@@ -826,6 +864,26 @@ mod tests {
         assert_eq!(
             normalize_url("http://tailnet-host:43080/").expect("tailnet http+port"),
             "http://tailnet-host:43080/"
+        );
+    }
+
+    #[test]
+    fn upgrades_http_tailnet_hosts_to_https() {
+        // Tailscale Serve is TLS-only on named ports; a plaintext http base
+        // earns "400 Client sent an HTTP request to an HTTPS server".
+        assert_eq!(
+            normalize_url("http://aspereo-gpu.mastodon-moth.ts.net:40576/")
+                .expect("ts.net http+port"),
+            "https://aspereo-gpu.mastodon-moth.ts.net:40576/"
+        );
+        assert_eq!(
+            normalize_url("http://aspereo-gpu.mastodon-moth.ts.net/").expect("ts.net http bare"),
+            "https://aspereo-gpu.mastodon-moth.ts.net/"
+        );
+        // Non-ts.net hosts keep their scheme.
+        assert_eq!(
+            normalize_url("http://192.168.1.50:40576/").expect("lan ip http+port"),
+            "http://192.168.1.50:40576/"
         );
     }
 

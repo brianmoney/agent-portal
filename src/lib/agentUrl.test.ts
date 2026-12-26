@@ -36,6 +36,23 @@ describe("splitAgentUrl", () => {
     });
   });
 
+  it("upgrades http ts.net bases to https (Serve is TLS-only)", () => {
+    expect(
+      splitAgentUrl("http://aspereo-gpu.mastodon-moth.ts.net:40576/?token=x"),
+    ).toEqual({
+      base: "https://aspereo-gpu.mastodon-moth.ts.net:40576/",
+      pairing: "https://aspereo-gpu.mastodon-moth.ts.net:40576/?token=x",
+      invalid: false,
+      deepLink: false,
+    });
+    // Non-ts.net hosts keep their scheme (direct tailnet-IP http stays http).
+    expect(splitAgentUrl("http://100.103.120.10:40576/")).toEqual({
+      base: "http://100.103.120.10:40576/",
+      pairing: null,
+      invalid: false,
+    });
+  });
+
   it("splits a DSH token link into the saved base and a one-time pairing link", () => {
     expect(splitAgentUrl("http://127.0.0.1:43080/?token=s3cret")).toEqual({
       base: "http://127.0.0.1:43080/",
