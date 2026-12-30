@@ -108,60 +108,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The server product `tunnel-pilot-cli` (spec 03 §22): `--no-default-features
-  # --features server` drops Tauri, WebKit and GTK and adds the web UI server.
-  # Checked separately because the `build` job above only compiles the desktop
-  # (`gui`) feature set — a cfg mistake in the server path would otherwise ship.
-  # macOS adds `keychain` (the shipped macOS server build keeps the OS keychain).
-  cli-headless:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, features: "server" }
-          # macOS server,keychain leg dropped with the build matrix above
-          # (runner capacity); tauri-release still builds it on tags.
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
+  # The headless server/CLI product (tunnel-pilot-cli) is parked for now — Agent
+  # Portal ships the desktop app only. Its CI job was removed to stop spending
+  # runner minutes; the server feature still builds locally if it is revived.
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          key: cli-headless
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11
-
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Build the web UI (embedded into tunnel-pilot-cli)
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build:web
-
-      - name: fmt + clippy + test (server)
-        working-directory: src-tauri
-        run: |
-          cargo fmt --check
-          cargo clippy --no-default-features --features ${{ matrix.features }} --all-targets -- -D warnings
-          cargo test --no-default-features --features ${{ matrix.features }}
-
-      - name: Smoke-test the binary
-        working-directory: src-tauri
-        run: |
-          cargo build --release --no-default-features --features ${{ matrix.features }} --bin tunnel-pilot-cli
-          ./target/release/tunnel-pilot-cli --version | grep -q '(cli)'
-          ls -l target/release/tunnel-pilot-cli

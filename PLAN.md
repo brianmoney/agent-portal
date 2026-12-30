@@ -1165,3 +1165,21 @@ way to turn it off or change the wait. It is now a persisted Settings preference
   `cargo check --tests` green; `cargo fmt --check` green; `cargo clippy
   --all-targets -- -D warnings` green. `cargo test` remains blocked by the
   known `0xc0000139` on this machine; GUI not launched.
+
+### CI: Android + CLI workflows disabled (2026-12-30)
+
+Feedback after the 2.7.0 PR checks failed (`android` and `cli-headless`): the
+CLI product is not germane to Agent Portal (users can just use upstream
+tunnel-pilot), and Android is shelved for now, so stop spending CI minutes on
+them.
+
+- `.github/workflows/android-build.yml`: removed the push/pull_request triggers
+  — manual `workflow_dispatch` only (shelved; kept for when Android resumes).
+- `.github/workflows/tauri-build.yml`: removed the `cli-headless` job; the PR
+  gate now runs only the desktop `build` matrix (windows-latest, ubuntu-latest).
+- `.github/workflows/tauri-release.yml`: removed the `cli` job, so tag releases
+  publish the desktop bundles only (no `tunnel-pilot-cli-*.tar.gz` archives).
+- `.github/workflows/test-install.yml`: dropped the CLI installer unit test.
+- Server-product code/specs are untouched (still builds locally with
+  `--no-default-features --features server` if revived).
+- Verification: workflow YAML parses cleanly (prettier); no Rust/TS changed.
