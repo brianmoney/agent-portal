@@ -52,9 +52,7 @@ pub async fn open_url_with_app_async(app: &tauri::AppHandle, url: &str) -> Resul
             Ok(Err(e)) => Err(AppError::Internal(format!(
                 "browser opener task failed: {e}"
             ))),
-            Err(_) => Err(AppError::Io(
-                "timed out opening the system browser".into(),
-            )),
+            Err(_) => Err(AppError::Io("timed out opening the system browser".into())),
         }
     }
     #[cfg(not(target_os = "android"))]

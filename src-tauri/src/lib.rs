@@ -169,6 +169,7 @@ pub fn run() {
             crate::commands::groups::update_group,
             crate::commands::groups::delete_group,
             crate::commands::groups::assign_forward_group,
+            crate::commands::groups::reorder_groups,
             crate::commands::groups::start_group,
             crate::commands::groups::stop_group,
             crate::commands::groups::list_tags,
@@ -210,6 +211,8 @@ pub fn run() {
             crate::commands::agents::create_agent,
             crate::commands::agents::update_agent,
             crate::commands::agents::delete_agent,
+            crate::commands::agents::assign_agent_group,
+            crate::commands::agents::reorder_agents,
             crate::commands::agents::prepare_agent,
             crate::commands::agents::open_agent_url,
             crate::commands::agents::get_agent_activity,
@@ -338,6 +341,23 @@ pub fn run() {
             // the user later opens it.
             #[cfg(desktop)]
             crate::window::geometry::restore_window_geometry(&app.handle().clone());
+
+            // Windows: replace the native title bar with the in-app custom title
+            // bar (spec 05 §3), which centers the active agent name. The window
+            // boots hidden, so this lands before the first show. macOS keeps its
+            // transparent Overlay title bar (tauri.conf.json); Linux keeps the
+            // native decorations.
+            #[cfg(windows)]
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    if let Err(error) = window.set_decorations(false) {
+                        tracing::warn!("failed to remove native window decorations: {error}");
+                    }
+                }
+                None => {
+                    tracing::warn!("main window not found; keeping the native title bar");
+                }
+            }
 
             // First-frame visibility (spec 03 §12): a NORMAL launch shows +
             // focuses the window; an AUTOSTART (login) launch stays hidden in the

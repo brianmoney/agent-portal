@@ -55,6 +55,8 @@ const SETTINGS: AppSettings = {
   showNotifications: true,
   themeMode: "system",
   oledMode: false,
+  railAutoHide: true,
+  railAutoHideSec: 30,
   autoReconnect: true,
   autoReconnectDelaySec: 5,
   autoReconnectMaxRetries: 3,

@@ -108,6 +108,40 @@ pub async fn delete_group(state: &Arc<AppState>, id: String) -> Result<(), AppEr
     Ok(())
 }
 
+/// `reorder_groups` — set the folder display order to `ordered_ids`. Known
+/// groups come first in the requested order, any omitted group is appended in
+/// its existing relative order (never drop a folder), and unknown ids are
+/// ignored. The persisted `order` field is then renumbered 0..n so the list
+/// order and the sort key stay in lockstep.
+pub async fn reorder(state: &Arc<AppState>, ordered_ids: &[String]) -> Result<(), AppError> {
+    let reordered = reorder_groups(state.groups_snapshot(), ordered_ids);
+    state.replace_groups(reordered);
+    state.persist_groups().await?;
+    state.emit_groups_changed();
+    Ok(())
+}
+
+/// Reorder `current` to match `ordered_ids` (same contract as
+/// `ops::forwards::reorder_configs`) and assign sequential `order` values
+/// 0..n. Pure — unit-testable.
+fn reorder_groups(current: Vec<TunnelGroup>, ordered_ids: &[String]) -> Vec<TunnelGroup> {
+    let mut reordered: Vec<TunnelGroup> = Vec::with_capacity(current.len());
+    for id in ordered_ids {
+        if let Some(group) = current.iter().find(|g| &g.id == id) {
+            reordered.push(group.clone());
+        }
+    }
+    for group in &current {
+        if !ordered_ids.contains(&group.id) {
+            reordered.push(group.clone());
+        }
+    }
+    for (index, group) in reordered.iter_mut().enumerate() {
+        group.order = index as u32;
+    }
+    reordered
+}
+
 /// `assign_forward_group` — move a forward into a folder (or `None` = ungrouped).
 pub async fn assign_forward_group(
     state: &Arc<AppState>,
@@ -198,4 +232,46 @@ pub fn list_tags(state: &Arc<AppState>) -> Vec<String> {
     tags.sort();
     tags.dedup();
     tags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(id: &str, order: u32) -> TunnelGroup {
+        TunnelGroup {
+            id: id.into(),
+            name: id.into(),
+            color: None,
+            order,
+            collapsed: false,
+        }
+    }
+
+    #[test]
+    fn reorder_moves_known_ids_preserves_omitted_and_renumbers() {
+        let current = vec![group("a", 0), group("b", 1), group("c", 2)];
+        // Request reverses b,c and omits a + names an unknown id.
+        let ordered = vec!["c".to_string(), "b".to_string(), "zzz".to_string()];
+        let out = reorder_groups(current, &ordered);
+        // Requested known ids first (c, b), then the omitted one (a); unknown dropped.
+        assert_eq!(
+            out.iter().map(|g| g.id.clone()).collect::<Vec<_>>(),
+            ["c", "b", "a"]
+        );
+        // `order` is renumbered sequentially to match the new list order.
+        assert_eq!(out.iter().map(|g| g.order).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn reorder_accepts_a_complete_permutation() {
+        let current = vec![group("a", 0), group("b", 1), group("c", 2)];
+        let ordered = vec!["b".to_string(), "c".to_string(), "a".to_string()];
+        let out = reorder_groups(current, &ordered);
+        assert_eq!(
+            out.iter().map(|g| g.id.clone()).collect::<Vec<_>>(),
+            ["b", "c", "a"]
+        );
+        assert_eq!(out.iter().map(|g| g.order).collect::<Vec<_>>(), [0, 1, 2]);
+    }
 }

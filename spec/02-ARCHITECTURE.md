@@ -284,6 +284,7 @@ the plain variables' current values.
 | `update_group` | `(id: String, input: GroupInput) -> TunnelGroup` | rename/recolor |
 | `delete_group` | `(id: String) -> ()` | delete group (forwards keep tags, groupId cleared) |
 | `assign_forward_group` | `(forward_id: String, group_id: Option<String>) -> ()` | drag into folder |
+| `reorder_groups` | `(ordered_ids: Vec<String>) -> ()` | drag-drop folder reorder; renumbers `order` 0..n, omitted groups keep their relative order at the end, unknown ids ignored |
 | `start_group` | `(group_id: String) -> ()` | Start All per group |
 | `stop_group` | `(group_id: String) -> ()` | Stop All per group |
 | `list_tags` | `() -> Vec<String>` | tag filter bar |
@@ -307,12 +308,12 @@ the plain variables' current values.
 
 | Command | Signature | Triggered by |
 |---------|-----------|--------------|
-| `export_backup` | `(path: String) -> ()` | export (writes BackupFile, passwords stripped) |
+| `export_backup` | `(path: String) -> ()` | export (writes BackupFile, passwords stripped; forwards, groups, variables and agents included) |
 | `import_backup` | `(path: String, mode: ImportMode) -> ImportResult` | import; `mode` = `Replace`\|`Merge`; validates + rejects version>current |
 | `export_backup_text` | `() -> String` | the same backup JSON as a string (web UI download, §10) |
 | `import_backup_text` | `(content: String, mode: ImportMode) -> ImportResult` | import from uploaded text (web UI, §10) |
 
-`ImportMode` enum `{ Replace, Merge }`; `ImportResult` = `{ imported: usize, skipped: usize, replaced: bool }`.
+`ImportMode` enum `{ Replace, Merge }`; `ImportResult` = `{ imported: usize, skipped: usize, replaced: bool, agentsImported: usize, agentsSkipped: usize }` (`imported`/`skipped` are forwards-only; the agent counters cover agents).
 
 ### 6.6 Updater (`commands/updater.rs`)
 
@@ -375,6 +376,25 @@ The rules live in `cli/shim.rs` (03 §20) so the commands, the `install-cli` sub
 the startup hook cannot drift: never delete a non-symlink, never install a `target/` build,
 never elevate without an explicit user action. `install`/`uninstall` are `async` and run on
 the blocking pool — an elevated install waits on an `osascript` password prompt.
+
+### 6.10 Agents launcher (fork extension, `commands/agents.rs`, desktop-only)
+
+Agents are a fork extension (PLAN.md §4): saved launcher entries for AI agent UIs.
+They share the folders/tags from §6.2 and are **desktop-only** — the agent commands are
+deliberately not in the web dispatcher (`ops/dispatch.rs` `WEB_COMMANDS`), so web mode
+answers `404 notFound`.
+
+| Command | Signature | Triggered by |
+|---------|-----------|--------------|
+| `list_agents` | `() -> Vec<AgentConfig>` | boot / rehydrate |
+| `create_agent` | `(input: AgentInput) -> AgentConfig` | launcher form save (new) |
+| `update_agent` | `(id: String, input: AgentInput) -> AgentConfig` | launcher form save (edit) |
+| `delete_agent` | `(id: String) -> ()` | card delete confirm |
+| `assign_agent_group` | `(agent_id: String, group_id: Option<String>) -> ()` | drag an agent into a folder; `Some("")` = ungrouped; the agent moves last within its folder |
+| `reorder_agents` | `(ordered_ids: Vec<String>) -> ()` | drag-drop agent order; omitted ids keep their relative order at the end, unknown ids ignored |
+| `prepare_agent` | `(id: String) -> AgentLaunch` | click an agent card (connect/wait/probe) |
+| `open_agent_url` | `(url: String) -> ()` | "Open" in the OS default browser (validated) |
+| `get_agent_activity` | `() -> Vec<AgentActivityView>` | passive sidebar activity poll |
 
 ## 7. Event catalog (Rust → Frontend, via `AppHandle::emit`)
 

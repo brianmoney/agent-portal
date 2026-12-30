@@ -20,8 +20,8 @@ import threading
 import time
 
 APK_PATH = os.path.join(os.path.dirname(__file__), "..", "dist-android",
-                        "AgentPortal-2.6.1-android-aarch64-debug.apk")
-FILENAME = "AgentPortal-2.6.1-android-aarch64-debug.apk"
+                        "AgentPortal-2.7.0-android-aarch64-debug.apk")
+FILENAME = "AgentPortal-2.7.0-android-aarch64-debug.apk"
 served = threading.Event()
 
 

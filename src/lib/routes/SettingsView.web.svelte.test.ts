@@ -21,7 +21,13 @@ vi.mock("../ipc", () => ({
   importBackup: vi.fn(),
   exportBackupText: vi.fn(() => Promise.resolve('{"version":2}')),
   importBackupText: vi.fn(() =>
-    Promise.resolve({ imported: 3, skipped: 1, replaced: false }),
+    Promise.resolve({
+      imported: 3,
+      skipped: 1,
+      replaced: false,
+      agentsImported: 0,
+      agentsSkipped: 0,
+    }),
   ),
   checkUpdate: vi.fn(),
   installUpdate: vi.fn(),
@@ -70,6 +76,8 @@ const SETTINGS: AppSettings = {
   lastSkippedVersion: null,
   autoInstallCli: true,
   oledMode: false,
+  railAutoHide: true,
+  railAutoHideSec: 30,
 };
 
 describe("SettingsView — web mode", () => {

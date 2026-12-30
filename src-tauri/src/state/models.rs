@@ -469,6 +469,15 @@ pub struct AppSettings {
     /// default; only affects dark-mode surfaces (spec 05, Appearance).
     #[serde(default)]
     pub oled_mode: bool,
+    /// Auto-hide the left menu to icons after a period of inactivity. On by
+    /// default (matches the original 30s behaviour). Off means the rail never
+    /// auto-collapses; the manual chevron toggle still works.
+    #[serde(default = "default_true")]
+    pub rail_auto_hide: bool,
+    /// Idle seconds before the left menu auto-hides (clamped 1..=3600 by the
+    /// frontend). Default 30.
+    #[serde(default = "default_rail_auto_hide_sec")]
+    pub rail_auto_hide_sec: u32,
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
     #[serde(default = "default_reconnect_delay_sec")]
@@ -501,6 +510,9 @@ fn default_reconnect_delay_sec() -> u32 {
 fn default_reconnect_max_retries() -> u32 {
     3
 }
+fn default_rail_auto_hide_sec() -> u32 {
+    30
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -509,6 +521,8 @@ impl Default for AppSettings {
             show_notifications: default_true(),
             theme_mode: default_theme_mode(),
             oled_mode: false,
+            rail_auto_hide: default_true(),
+            rail_auto_hide_sec: default_rail_auto_hide_sec(),
             auto_reconnect: default_true(),
             auto_reconnect_delay_sec: default_reconnect_delay_sec(),
             auto_reconnect_max_retries: default_reconnect_max_retries(),
@@ -671,6 +685,11 @@ mod tests {
         // its siblings above.
         assert!(!parsed.oled_mode);
         assert_eq!(parsed.oled_mode, defaults.oled_mode);
+        // Auto-hide left menu defaults to on with a 30s wait.
+        assert!(parsed.rail_auto_hide);
+        assert_eq!(parsed.rail_auto_hide, defaults.rail_auto_hide);
+        assert_eq!(parsed.rail_auto_hide_sec, 30);
+        assert_eq!(parsed.rail_auto_hide_sec, defaults.rail_auto_hide_sec);
     }
 
     #[test]

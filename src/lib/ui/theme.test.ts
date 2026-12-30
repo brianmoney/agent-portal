@@ -26,6 +26,8 @@ const BASE: AppSettings = {
   showNotifications: true,
   themeMode: "dark",
   oledMode: false,
+  railAutoHide: true,
+  railAutoHideSec: 30,
   autoReconnect: true,
   autoReconnectDelaySec: 3,
   autoReconnectMaxRetries: 5,

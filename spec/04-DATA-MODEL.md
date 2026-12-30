@@ -164,6 +164,8 @@ pub struct AppSettings {
     pub launch_at_login: bool,              // default true
     pub show_notifications: bool,           // default true
     pub theme_mode: ThemeMode,              // default System
+    pub rail_auto_hide: bool,               // default true
+    pub rail_auto_hide_sec: u32,            // default 30 (clamped 1..=3600)
     pub auto_reconnect: bool,               // default true
     pub auto_reconnect_delay_sec: u32,      // default 5
     pub auto_reconnect_max_retries: u32,    // default 3
@@ -182,6 +184,8 @@ export interface AppSettings {
   launchAtLogin: boolean;
   showNotifications: boolean;
   themeMode: ThemeMode;
+  railAutoHide: boolean;
+  railAutoHideSec: number;
   autoReconnect: boolean;
   autoReconnectDelaySec: number;
   autoReconnectMaxRetries: number;
@@ -423,6 +427,9 @@ pub struct BackupFile {
     pub groups: Vec<TunnelGroup>,     // v2: include groups so org survives backup
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,     // §14: plain values; secret ones by NAME only
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<AgentConfig>>, // PLAN §4: base URLs only; no tokens/sign-in links.
+                                      // Always written by current exports; None = legacy backup
 }
 ```
 ```typescript
@@ -431,9 +438,14 @@ export interface BackupFile {
   exportedAt: string | null;
   forwards: ForwardConfig[];        // no passwords; hasStoredPassword = false
   groups: TunnelGroup[];            // [] when importing a v1 backup
+  variables?: Variable[];           // plain values; secret ones by name only
+  agents?: AgentConfig[];           // base URLs only; no tokens/sign-in links
 }
 export type ImportMode = "replace" | "merge";
-export interface ImportResult { imported: number; skipped: number; replaced: boolean; }
+export interface ImportResult {
+  imported: number; skipped: number; replaced: boolean;
+  agentsImported: number; agentsSkipped: number;
+}
 ```
 **Lenient import of v1 backups (F19 — verified against `toJsonForBackup`):** a v1 export is
 `{ "version": 1, "exportedAt": "...", "forwards": [...] }` with **no `groups`** and each
@@ -448,15 +460,37 @@ backup path strips it, but be defensive). Therefore:
 
 On export: set every `hasStoredPassword` to `false` (recipient has no secret). On import:
 - Reject if `backup.version > 2` (current) with a clear error (matches v1 which rejected `> 1`).
-- **Replace**: clear existing forwards+groups, insert backup's (new uuids optional; keep as-is).
+- **Replace**: clear existing forwards+groups and replace the agents list too, insert
+  the backup's (new uuids optional; keep as-is).
 - **Merge**: append forwards whose `id` (or name+host+port key) is not already present;
-  skip duplicates → reflected in `ImportResult.skipped`.
+  skip duplicates → reflected in `ImportResult.skipped` (forwards-only).
 - Imported forwards start with `hasStoredPassword=false` (user must re-enter passwords).
 - Imported forwards never carry `passwordVariable`, and a non-uuid forward id is replaced.
 - Variables (03 §24): a secret variable's value and server bindings are never exported; on parse, any `value` on a
   secret entry is dropped and `hasStoredValue` forced false; invalid or duplicate (ignoring
   case) entries are skipped. Replace keeps a same-named secret already stored locally;
   merge adds only new names.
+- Agents (PLAN §4): export includes the agents list as-is — base URLs only, never tokens
+  or sign-in links (those are secrets). Current exports always write `agents` (an empty
+  list when there are none); it is absent only in older backups. Absent on import means a
+  legacy backup: **Replace keeps the current agents** (an unknown section must not wipe
+  them; their forward/group references are re-validated against the post-import state and
+  dangling links are cleared) and Merge keeps them untouched, adding none; an explicit
+  empty list clears agents on Replace.
+  On import each entry is re-validated with the same pure rules as
+  `ops::agents` (`http(s)` base URL with no credentials/query/fragment; loopback URLs
+  keep their port; health path starts with `/`). Invalid entries are dropped, a
+  non-uuid or duplicate id gets a fresh uuid, and duplicate case-insensitive names
+  within the backup keep the first. Replace replaces the agents list (current agents
+  cleared); Merge appends agents whose id is not present AND whose name
+  (case-insensitive) is not present. `ImportResult.agentsImported` counts appended
+  agents and `agentsSkipped` counts merge duplicates; `imported`/`skipped` remain
+  forwards-only. Agent references are sanitized against the POST-import state:
+  `groupId` must name a final group (else `null`); `forwardId` is remapped through
+  the backup-forward-id → final-forward-id map (a merge natural-key duplicate points
+  at the existing forward), must name a final forward, and the agent URL must match
+  that forward's loopback listener and bind address — otherwise `forwardId` becomes
+  `null` and the agent stays a direct-URL entry. A forward's group is never inherited.
 
 ---
 
@@ -534,6 +568,8 @@ fn v1_config_path() -> Option<PathBuf> {
 | `AppSettings.launchAtLogin` | true |
 | `AppSettings.showNotifications` | true |
 | `AppSettings.themeMode` | system |
+| `AppSettings.railAutoHide` | true |
+| `AppSettings.railAutoHideSec` | 30 |
 | `AppSettings.autoReconnect` | true |
 | `AppSettings.autoReconnectDelaySec` | 5 |
 | `AppSettings.autoReconnectMaxRetries` | 3 |

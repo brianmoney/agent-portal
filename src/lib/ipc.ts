@@ -58,6 +58,9 @@ export const duplicateForward = (id: string): Promise<ForwardConfig> =>
 export const reorderForwards = (orderedIds: string[]): Promise<void> =>
   invoke("reorder_forwards", { orderedIds });
 
+export const reorderAgents = (orderedIds: string[]): Promise<void> =>
+  invoke("reorder_agents", { orderedIds });
+
 export const connectForward = (id: string): Promise<void> =>
   invoke("connect_forward", { id });
 
@@ -138,6 +141,9 @@ export const updateGroup = (
 
 export const deleteGroup = (id: string): Promise<void> =>
   invoke("delete_group", { id });
+
+export const reorderGroups = (orderedIds: string[]): Promise<void> =>
+  invoke("reorder_groups", { orderedIds });
 
 export const assignForwardGroup = (
   forwardId: string,
@@ -285,6 +291,11 @@ export const updateAgent = (
 
 export const deleteAgent = (id: string): Promise<void> =>
   invoke("delete_agent", { id });
+
+export const assignAgentGroup = (
+  agentId: string,
+  groupId: string | null,
+): Promise<void> => invoke("assign_agent_group", { agentId, groupId });
 
 /** Connect the agent's tunnel (if any), wait, then probe its health path. */
 export const prepareAgent = (id: string): Promise<AgentLaunch> =>

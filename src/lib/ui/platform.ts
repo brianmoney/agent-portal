@@ -1,9 +1,10 @@
 /**
- * Platform detection for window-chrome branching (spec 05 §3): macOS gets a
- * custom transparent titlebar + drag region; Windows/Linux use native OS
- * decorations and render no custom titlebar. We read the webview UA rather than
- * pulling in tauri-plugin-os — the OS string is stable in the Tauri webview and
- * this keeps the boot path free of an extra IPC round-trip.
+ * Platform detection for window-chrome branching (spec 05 §3): macOS and
+ * Windows get a custom titlebar + drag region (macOS keeps native traffic
+ * lights; Windows draws its own window controls); Linux uses native OS
+ * decorations and renders no custom titlebar. We read the webview UA rather
+ * than pulling in tauri-plugin-os — the OS string is stable in the Tauri
+ * webview and this keeps the boot path free of an extra IPC round-trip.
  */
 
 export type OS = "macos" | "windows" | "linux";
@@ -17,3 +18,4 @@ export function detectOS(): OS {
 }
 
 export const isMacOS = (): boolean => detectOS() === "macos";
+export const isWindows = (): boolean => detectOS() === "windows";

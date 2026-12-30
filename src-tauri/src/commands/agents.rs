@@ -42,6 +42,27 @@ pub async fn delete_agent(state: State<'_, Arc<AppState>>, id: String) -> Result
     ops::delete(state.inner(), &id).await
 }
 
+/// `assign_agent_group` — move an agent into a folder (or `None` = ungrouped)
+/// and move it last within that folder. `Some("")` means Ungrouped.
+#[tauri::command]
+pub async fn assign_agent_group(
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+    group_id: Option<String>,
+) -> Result<(), AppError> {
+    ops::assign_group(state.inner(), agent_id, group_id).await
+}
+
+/// `reorder_agents` — drag-drop agent order. Omitted ids keep their relative
+/// order at the end; unknown ids are ignored.
+#[tauri::command]
+pub async fn reorder_agents(
+    state: State<'_, Arc<AppState>>,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    ops::reorder(state.inner(), &ordered_ids).await
+}
+
 /// `prepare_agent` — connect its forward (if any), wait for the tunnel, then
 /// probe the agent's health path. Returns a stage-specific result.
 #[tauri::command]

@@ -40,6 +40,47 @@ export function agentsInOrder(sections: AgentGroupSection[]): AgentConfig[] {
   return sections.flatMap((section) => section.agents);
 }
 
+/** Group ids in display order: persisted `order`, then name. */
+export function orderedGroupIds(groups: TunnelGroup[]): string[] {
+  return [...groups]
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+    .map((g) => g.id);
+}
+
+/**
+ * Move `draggedId` immediately before (default) or after `targetId`.
+ * Missing ids or a no-op move return a copy of `ids` unchanged.
+ */
+export function moveIdTo(
+  ids: string[],
+  draggedId: string,
+  targetId: string,
+  position: "before" | "after" = "before",
+): string[] {
+  if (draggedId === targetId) return [...ids];
+  const from = ids.indexOf(draggedId);
+  if (from === -1 || ids.indexOf(targetId) === -1) return [...ids];
+  const next = [...ids];
+  next.splice(from, 1);
+  const target = next.indexOf(targetId);
+  next.splice(position === "after" ? target + 1 : target, 0, draggedId);
+  return next;
+}
+
+/**
+ * Swap the positions of `aId` and `bId`. Equal or missing ids return a copy
+ * of `ids` unchanged.
+ */
+export function swapIds(ids: string[], aId: string, bId: string): string[] {
+  const a = ids.indexOf(aId);
+  const b = ids.indexOf(bId);
+  if (aId === bId || a === -1 || b === -1) return [...ids];
+  const next = [...ids];
+  next[a] = ids[b];
+  next[b] = ids[a];
+  return next;
+}
+
 /** Lowercase filler words skipped when picking monogram letters. */
 const MONOGRAM_SKIP = new Set([
   "a",

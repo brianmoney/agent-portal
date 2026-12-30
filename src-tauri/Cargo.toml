@@ -1,6 +1,6 @@
 [package]
 name = "agent-portal"
-version = "2.6.1"
+version = "2.7.0"
 description = "Agent Portal: desktop launcher and web canvas for localhost-bound AI agents"
 authors = ["Kalfian (Tunnel Pilot); Brian Money (Agent Portal)"]
 edition = "2021"
