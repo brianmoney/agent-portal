@@ -33,6 +33,7 @@
   import Select from "../components/ui/Select.svelte";
   import SegmentedControl from "../components/ui/SegmentedControl.svelte";
   import Button from "../components/ui/Button.svelte";
+  import Input from "../components/ui/Input.svelte";
   import Icon from "../components/ui/Icon.svelte";
   import Dialog from "../components/ui/Dialog.svelte";
   import VariablesSection from "../components/VariablesSection.svelte";
@@ -56,6 +57,38 @@
       await updateSettings({ ...cur, ...partial });
     } catch (err) {
       pushToast(`Couldn't save setting: ${String(err)}`, { tone: "error" });
+    }
+  }
+
+  // Left-menu auto-hide wait (seconds): a local string draft so typing can be
+  // free-form; the persisted setting only changes on commit (blur/Enter) and
+  // the draft snaps back to the clamped canonical value.
+  const RAIL_AUTO_HIDE_DEFAULT_SEC = 30;
+  const RAIL_AUTO_HIDE_MIN_SEC = 1;
+  const RAIL_AUTO_HIDE_MAX_SEC = 3600;
+  // Writable derived: typing reassigns the draft locally; it re-syncs from the
+  // persisted setting whenever $settings advances (only after a commit).
+  let railAutoHideDraft = $derived(
+    String($settings?.railAutoHideSec ?? RAIL_AUTO_HIDE_DEFAULT_SEC),
+  );
+
+  function clampRailAutoHideSec(value: number): number {
+    if (!Number.isFinite(value)) return RAIL_AUTO_HIDE_DEFAULT_SEC;
+    return Math.min(
+      RAIL_AUTO_HIDE_MAX_SEC,
+      Math.max(RAIL_AUTO_HIDE_MIN_SEC, Math.trunc(value)),
+    );
+  }
+
+  async function commitRailAutoHideSeconds(raw: string): Promise<void> {
+    const cur = $settings;
+    if (!cur) return;
+    const parsed = Number.parseInt(raw.trim(), 10);
+    const candidate = Number.isNaN(parsed) ? cur.railAutoHideSec : parsed;
+    const clamped = clampRailAutoHideSec(candidate);
+    railAutoHideDraft = String(clamped);
+    if (clamped !== cur.railAutoHideSec) {
+      await patch({ railAutoHideSec: clamped });
     }
   }
 
@@ -387,11 +420,35 @@
     if (!pendingImport) return;
     try {
       const result = await pendingImport.apply($importMode);
-      pushToast(
-        `Imported ${result.imported} tunnel${result.imported === 1 ? "" : "s"}` +
-          (result.skipped > 0 ? `, skipped ${result.skipped}` : ""),
-        { tone: "success" },
-      );
+      const tunnels = `${result.imported} tunnel${result.imported === 1 ? "" : "s"}`;
+      if (result.agentsImported > 0 || result.agentsSkipped > 0) {
+        const agents =
+          result.agentsImported > 0
+            ? `, ${result.agentsImported} agent${result.agentsImported === 1 ? "" : "s"}`
+            : "";
+        const skipped: string[] = [];
+        if (result.skipped > 0) {
+          skipped.push(
+            `${result.skipped} tunnel${result.skipped === 1 ? "" : "s"}`,
+          );
+        }
+        if (result.agentsSkipped > 0) {
+          skipped.push(
+            `${result.agentsSkipped} agent${result.agentsSkipped === 1 ? "" : "s"}`,
+          );
+        }
+        pushToast(
+          `Imported ${tunnels}${agents}` +
+            (skipped.length > 0 ? `, skipped ${skipped.join(" and ")}` : ""),
+          { tone: "success" },
+        );
+      } else {
+        pushToast(
+          `Imported ${tunnels}` +
+            (result.skipped > 0 ? `, skipped ${result.skipped}` : ""),
+          { tone: "success" },
+        );
+      }
     } catch (err) {
       pushToast(`Import failed: ${String(err)}`, { tone: "error" });
     } finally {
@@ -780,6 +837,41 @@
             </div>
             <div class="setting">
               <div class="s-text">
+                <span class="s-label">Auto-hide left menu</span>
+                <span class="s-sub">
+                  Collapse the menu to icons after a period of inactivity.
+                </span>
+              </div>
+              <Toggle
+                checked={s.railAutoHide}
+                ariaLabel="Auto-hide left menu"
+                onchange={(v) => void patch({ railAutoHide: v })}
+              />
+            </div>
+            <div class="sub-options" class:open={s.railAutoHide}>
+              <div class="sub-inner">
+                <div class="sub-row">
+                  <label class="s-label" for="rail-auto-hide-sec">
+                    Wait (seconds)
+                  </label>
+                  <div class="rail-auto-hide-field">
+                    <Input
+                      id="rail-auto-hide-sec"
+                      type="number"
+                      min={RAIL_AUTO_HIDE_MIN_SEC}
+                      max={RAIL_AUTO_HIDE_MAX_SEC}
+                      step={1}
+                      ariaLabel="Auto-hide wait in seconds"
+                      disabled={!s.railAutoHide}
+                      bind:value={railAutoHideDraft}
+                      onchange={(v) => void commitRailAutoHideSeconds(v)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="setting">
+              <div class="s-text">
                 <span class="s-label">OLED black</span>
                 <span class="s-sub">
                   Pure-black backgrounds in dark mode — easier on OLED displays.
@@ -807,7 +899,8 @@
               <div class="s-text">
                 <span class="s-label">Export configuration</span>
                 <span class="s-sub">
-                  Exports exclude passwords; identity-file paths are kept.
+                  Exports exclude passwords; tunnels, groups, variables and
+                  agents are included. Identity-file paths are kept.
                 </span>
               </div>
               <span class="row-cta"
@@ -820,8 +913,8 @@
                 <span class="s-label">Import mode</span>
                 <span class="s-sub">
                   {$importMode === "replace"
-                    ? "Replace removes all current tunnels first."
-                    : "Merge adds new tunnels and keeps existing ones."}
+                    ? "Replace removes all current tunnels and agents first."
+                    : "Merge adds new tunnels and agents from the backup and keeps your existing ones. Duplicates are skipped."}
                 </span>
               </div>
               <SegmentedControl
@@ -874,11 +967,11 @@
   >
     <p class="dlg-body">
       {#if $importMode === "replace"}
-        <strong>Replace</strong> will remove all current tunnels, then import the
-        backup. Live tunnels are disconnected first. This can't be undone.
+        <strong>Replace</strong> will remove all current tunnels and agents, then
+        import the backup. Live tunnels are disconnected first. This can't be undone.
       {:else}
-        <strong>Merge</strong> will add new tunnels from the backup and keep your
-        existing ones. Duplicates are skipped.
+        <strong>Merge</strong> will add new tunnels and agents from the backup and
+        keep your existing ones. Duplicates are skipped.
       {/if}
     </p>
     <p class="dlg-path mono">{pendingImport.label}</p>
@@ -983,6 +1076,14 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
+  }
+  .rail-auto-hide-field {
+    width: 110px;
+    flex: none;
+  }
+  .rail-auto-hide-field :global(.field) {
+    width: 100%;
+    min-width: 0;
   }
 
   /* Command line: the shim path and the example command are technical values

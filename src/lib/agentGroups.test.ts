@@ -3,6 +3,9 @@ import {
   agentMonogram,
   agentsInOrder,
   groupAgentSections,
+  moveIdTo,
+  orderedGroupIds,
+  swapIds,
 } from "./agentGroups";
 import type { AgentConfig, TunnelGroup } from "./types";
 
@@ -101,5 +104,116 @@ describe("groupAgentSections", () => {
       [group("a", "Home", 0)],
     );
     expect(sections.map((s) => s.group?.name ?? "Ungrouped")).toEqual(["Home"]);
+  });
+});
+
+describe("orderedGroupIds", () => {
+  it("sorts by order, breaking ties on name", () => {
+    const groups = [
+      group("g3", "Work", 1),
+      group("g2", "Beta", 0),
+      group("g1", "Alpha", 0),
+      group("g4", "Home", -1),
+    ];
+    expect(orderedGroupIds(groups)).toEqual(["g4", "g1", "g2", "g3"]);
+  });
+
+  it("returns a new array without mutating the input", () => {
+    const groups = [group("b", "Beta", 1), group("a", "Alpha", 0)];
+    const ids = orderedGroupIds(groups);
+    expect(ids).toEqual(["a", "b"]);
+    expect(groups.map((g) => g.id)).toEqual(["b", "a"]);
+    expect(orderedGroupIds([])).toEqual([]);
+  });
+});
+
+describe("moveIdTo", () => {
+  it("moves an id before a later target", () => {
+    expect(moveIdTo(["a", "b", "c", "d"], "a", "c")).toEqual([
+      "b",
+      "a",
+      "c",
+      "d",
+    ]);
+  });
+
+  it("moves an id before an earlier target", () => {
+    expect(moveIdTo(["a", "b", "c", "d"], "d", "b")).toEqual([
+      "a",
+      "d",
+      "b",
+      "c",
+    ]);
+  });
+
+  it("moves to the end when the target is last", () => {
+    expect(moveIdTo(["a", "b", "c", "d"], "a", "d")).toEqual([
+      "b",
+      "c",
+      "a",
+      "d",
+    ]);
+  });
+
+  it("returns an unchanged copy for a no-op or missing ids", () => {
+    const ids = ["a", "b", "c"];
+    const same = moveIdTo(ids, "b", "b");
+    expect(same).toEqual(["a", "b", "c"]);
+    expect(same).not.toBe(ids);
+    expect(moveIdTo(ids, "x", "b")).toEqual(["a", "b", "c"]);
+    expect(moveIdTo(ids, "a", "x")).toEqual(["a", "b", "c"]);
+    expect(moveIdTo(ids, "x", "y")).toEqual(["a", "b", "c"]);
+    expect(ids).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not mutate the input when moving", () => {
+    const ids = ["a", "b", "c"];
+    const next = moveIdTo(ids, "c", "a");
+    expect(next).toEqual(["c", "a", "b"]);
+    expect(ids).toEqual(["a", "b", "c"]);
+  });
+
+  it("places after the target when asked (including at the end)", () => {
+    expect(moveIdTo(["a", "b", "c", "d"], "a", "c", "after")).toEqual([
+      "b",
+      "c",
+      "a",
+      "d",
+    ]);
+    expect(moveIdTo(["a", "b", "c", "d"], "d", "b", "after")).toEqual([
+      "a",
+      "b",
+      "d",
+      "c",
+    ]);
+    expect(moveIdTo(["a", "b", "c"], "a", "c", "after")).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+  });
+});
+
+describe("swapIds", () => {
+  it("swaps the two positions", () => {
+    expect(swapIds(["a", "b", "c"], "a", "c")).toEqual(["c", "b", "a"]);
+    expect(swapIds(["a", "b", "c"], "b", "c")).toEqual(["a", "c", "b"]);
+  });
+
+  it("returns an unchanged copy when ids are equal or missing", () => {
+    const ids = ["a", "b", "c"];
+    const same = swapIds(ids, "b", "b");
+    expect(same).toEqual(["a", "b", "c"]);
+    expect(same).not.toBe(ids);
+    expect(swapIds(ids, "x", "b")).toEqual(["a", "b", "c"]);
+    expect(swapIds(ids, "a", "x")).toEqual(["a", "b", "c"]);
+    expect(ids).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not mutate the input when swapping", () => {
+    const ids = ["a", "b", "c"];
+    const next = swapIds(ids, "a", "b");
+    expect(next).toEqual(["b", "a", "c"]);
+    expect(ids).toEqual(["a", "b", "c"]);
   });
 });

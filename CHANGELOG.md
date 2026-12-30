@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-12-30
+
+### Added
+- **Left-menu reorder** — drag agents to reorder them in a group or move them between groups (an explicit **Ungrouped** drop zone appears while dragging a grouped agent), drag group rows to reorder folders, and use `Alt+↑/↓` on a focused agent or group row. Order/membership persist through `assign_agent_group`, `reorder_agents` and `reorder_groups` (the last also in the web UI); moves are announced to screen readers and failures show a toast.
+- **Active agent in the title bar** — the window/document title is now `Agent Portal — <active agent>`. On macOS the active agent is centered in the custom title bar; Windows now uses a custom frameless title bar with the app name on the left, the active agent centered, and custom minimize / maximize-restore / close controls (Linux keeps native decorations).
+- **Agents in backups** — the existing tunnel backup export/import now carries the Agents list. **Replace** replaces agents with the backup's; **Merge** appends new agents and skips duplicates by id or (case-insensitive) name; group/forward references are validated and remapped against the post-import config (a merge that matches an existing tunnel by natural key keeps the agent linked to it). Malformed agent entries are dropped; backups from older versions without an `agents` section leave current agents untouched on Replace (dangling links cleared). Import toasts report tunnel and agent counts.
+- **Left-menu auto-hide setting** — Settings → Appearance → **Auto-hide left menu** (on by default) plus **Wait (seconds)** (default 30, clamped 1–3600). Turning it off stops the rail from auto-collapsing; the manual chevron and clicking a rail item still work.
+
+### Fixed
+- **Android 16 KB page-size compatibility** — `libtunnel_pilot_lib.so` now links with 16 KB-aligned LOAD segments so the debug APK installs on Android 15+ devices; CI asserts the alignment.
+- **Android Connect never spins forever** — every wait on the agent launch path is bounded.
+- **Agent HTTPS probes** — probes use the bundled root certificates, and `*.ts.net` base URLs given as `http://` are upgraded to `https://`.
+- **Android sideload helper** — one-shot APK download server for serving the debug APK to a phone.
+
 ## [2.6.1] - 2026-12-24
 
 ### Added

@@ -1,8 +1,11 @@
 //! Backup format + lenient parse (spec 04 §11).
 //!
-//! A v2 export is `{ version, exportedAt, forwards, groups }` and strips
-//! passwords by design (`hasStoredPassword` forced false; no secret ever
-//! touches a backup — AGENTS §8). Import parsing is deliberately **lenient** so
+//! A v2 export is `{ version, exportedAt, forwards, groups, variables?, agents }`
+//! and strips passwords by design (`hasStoredPassword` forced false; no secret
+//! ever touches a backup — AGENTS §8). Agents carry base URLs only (no tokens
+//! or sign-in links), so they need no secret stripping; current exports always
+//! write `agents` (possibly empty) so `None` unambiguously marks a legacy
+//! backup that predates agents. Import parsing is deliberately **lenient** so
 //! a v1 backup still loads (F19): a v1 export is `{ version:1, exportedAt,
 //! forwards:[...] }` with **no `groups`** key and possibly a stray legacy
 //! `sshPassword` on each forward. `#[serde(default)]` on `groups` covers the
@@ -13,10 +16,12 @@
 //! `AppState` (replace|merge, `ImportResult`) lands with the real command
 //! surface in M4.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::state::models::{ForwardConfig, TunnelGroup, Variable};
+use crate::state::models::{AgentConfig, ForwardConfig, TunnelGroup, Variable};
 
 /// Current backup format version (spec 04 §13). v1 backups are `version:1`.
 pub const BACKUP_VERSION: u32 = 2;
@@ -31,14 +36,18 @@ pub enum ImportMode {
     Merge,
 }
 
-/// Outcome of an import (spec 02 §6.5): how many forwards were added, how many
-/// were skipped as duplicates (merge only), and whether it replaced everything.
+/// Outcome of an import (spec 02 §6.5): how many forwards and agents were
+/// added, how many were skipped as duplicates (merge only), and whether it
+/// replaced everything. `imported`/`skipped` are forwards-only; agents have
+/// their own counters so existing forward semantics stay unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
     pub imported: usize,
     pub skipped: usize,
     pub replaced: bool,
+    pub agents_imported: usize,
+    pub agents_skipped: usize,
 }
 
 /// The natural dedupe key for a forward on a MERGE (spec 04 §11): a forward is a
@@ -54,9 +63,15 @@ fn natural_key(f: &ForwardConfig) -> (String, String, u16, u16, String, u16) {
     )
 }
 
-/// Compute the post-import `(forwards, groups, result)` from the current state,
-/// the parsed `backup`, and the `mode` — pure so replace/merge semantics are
-/// unit-testable without `AppState` (spec 04 §11).
+/// Compute the post-import `(forwards, groups, forward_id_map, result)` from
+/// the current state, the parsed `backup`, and the `mode` — pure so
+/// replace/merge semantics are unit-testable without `AppState` (spec 04 §11).
+///
+/// `forward_id_map` maps every backup forward id to the id of the forward that
+/// represents it in the final list (Replace: identity; Merge: a duplicate by id
+/// maps to its own id, a natural-key duplicate to the existing forward's id, a
+/// new forward to its own id). Agent import planning uses it to remap
+/// `forwardId` references after a merge.
 ///
 /// - **Replace**: result forwards/groups ARE the backup's; `imported` = count,
 ///   `skipped` = 0, `replaced` = true.
@@ -65,35 +80,56 @@ fn natural_key(f: &ForwardConfig) -> (String, String, u16, u16, String, u16) {
 ///   whose id is new. `replaced` = false.
 ///
 /// Imported forwards always have `has_stored_password = false` (parse forced it).
+/// Agent counters are left at 0 here; the caller fills them from the agent plan.
 pub fn plan_import(
     current_forwards: &[ForwardConfig],
     current_groups: &[TunnelGroup],
     backup: BackupFile,
     mode: ImportMode,
-) -> (Vec<ForwardConfig>, Vec<TunnelGroup>, ImportResult) {
+) -> (
+    Vec<ForwardConfig>,
+    Vec<TunnelGroup>,
+    HashMap<String, String>,
+    ImportResult,
+) {
     match mode {
         ImportMode::Replace => {
             let imported = backup.forwards.len();
+            let forward_id_map = backup
+                .forwards
+                .iter()
+                .map(|f| (f.id.clone(), f.id.clone()))
+                .collect();
             let result = ImportResult {
                 imported,
                 skipped: 0,
                 replaced: true,
+                agents_imported: 0,
+                agents_skipped: 0,
             };
-            (backup.forwards, backup.groups, result)
+            (backup.forwards, backup.groups, forward_id_map, result)
         }
         ImportMode::Merge => {
             let mut forwards = current_forwards.to_vec();
+            let mut forward_id_map: HashMap<String, String> = HashMap::new();
             let mut imported = 0usize;
             let mut skipped = 0usize;
             for f in backup.forwards {
-                let dup = forwards
+                let backup_id = f.id.clone();
+                let existing_id = forwards
                     .iter()
-                    .any(|e| e.id == f.id || natural_key(e) == natural_key(&f));
-                if dup {
-                    skipped += 1;
-                } else {
-                    forwards.push(f);
-                    imported += 1;
+                    .find(|e| e.id == f.id || natural_key(e) == natural_key(&f))
+                    .map(|e| e.id.clone());
+                match existing_id {
+                    Some(id) => {
+                        forward_id_map.insert(backup_id, id);
+                        skipped += 1;
+                    }
+                    None => {
+                        forward_id_map.insert(backup_id, f.id.clone());
+                        forwards.push(f);
+                        imported += 1;
+                    }
                 }
             }
 
@@ -108,8 +144,10 @@ pub fn plan_import(
                 imported,
                 skipped,
                 replaced: false,
+                agents_imported: 0,
+                agents_skipped: 0,
             };
-            (forwards, groups, result)
+            (forwards, groups, forward_id_map, result)
         }
     }
 }
@@ -181,16 +219,26 @@ pub struct BackupFile {
     /// a backup never holds a secret value. Absent in older backups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    /// Agents (PLAN.md §4): base URLs only, no tokens or sign-in links.
+    /// Current exports always write this (possibly empty). `None` means an
+    /// older backup created before agents were part of the format; Replace
+    /// leaves the current agents untouched for such a legacy backup instead of
+    /// wiping them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<AgentConfig>>,
 }
 
 impl BackupFile {
-    /// Build an export payload from the current forwards + groups. Every
-    /// `hasStoredPassword` is forced false so the recipient sees no secret
-    /// (AGENTS §8); no password field exists on the wire in the first place.
+    /// Build an export payload from the current forwards, groups, variables and
+    /// agents. Every `hasStoredPassword` is forced false so the recipient sees
+    /// no secret (AGENTS §8); no password field exists on the wire in the first
+    /// place. Agents are cloned as-is: an AgentConfig holds only a base URL and
+    /// health path (never a token or sign-in link).
     pub fn export(
         forwards: &[ForwardConfig],
         groups: &[TunnelGroup],
         variables: &[Variable],
+        agents: &[AgentConfig],
         now: String,
     ) -> Self {
         let forwards = forwards
@@ -207,6 +255,7 @@ impl BackupFile {
             forwards,
             groups: groups.to_vec(),
             variables: variables.iter().cloned().map(strip_secret).collect(),
+            agents: Some(agents.to_vec()),
         }
     }
 
@@ -390,13 +439,19 @@ mod tests {
             forwards: vec![fwd("new1", "New1", 2), fwd("new2", "New2", 3)],
             groups: vec![grp("newgrp")],
             variables: vec![],
+            agents: None,
         };
-        let (forwards, groups, result) =
+        let (forwards, groups, forward_id_map, result) =
             plan_import(&current_f, &current_g, backup, ImportMode::Replace);
 
         assert!(result.replaced);
         assert_eq!(result.imported, 2);
         assert_eq!(result.skipped, 0);
+        assert_eq!(result.agents_imported, 0);
+        assert_eq!(result.agents_skipped, 0);
+        assert_eq!(forward_id_map.get("new1").map(String::as_str), Some("new1"));
+        assert_eq!(forward_id_map.get("new2").map(String::as_str), Some("new2"));
+        assert_eq!(forward_id_map.len(), 2);
         assert_eq!(
             forwards.iter().map(|f| f.id.clone()).collect::<Vec<_>>(),
             ["new1", "new2"]
@@ -421,8 +476,9 @@ mod tests {
             ],
             groups: vec![grp("g1"), grp("g2")], // g1 dup, g2 new
             variables: vec![],
+            agents: None,
         };
-        let (forwards, groups, result) =
+        let (forwards, groups, forward_id_map, result) =
             plan_import(&current_f, &current_g, backup, ImportMode::Merge);
 
         assert!(!result.replaced);
@@ -430,6 +486,16 @@ mod tests {
         assert_eq!(result.skipped, 2, "id dup + natural-key dup");
         assert_eq!(forwards.len(), 2);
         assert!(forwards.iter().any(|f| f.id == "c"));
+        // Every backup forward id maps to its representative in the final list:
+        // id dup keeps its id, natural-key dup maps to the existing forward,
+        // and the new forward maps to itself.
+        assert_eq!(forward_id_map.get("a").map(String::as_str), Some("a"));
+        assert_eq!(
+            forward_id_map.get("b-different-id").map(String::as_str),
+            Some("a")
+        );
+        assert_eq!(forward_id_map.get("c").map(String::as_str), Some("c"));
+        assert_eq!(forward_id_map.len(), 3);
         // Groups: g1 kept once, g2 appended.
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|g| g.id == "g2"));
@@ -458,7 +524,7 @@ mod tests {
             start_tailscale_serve: false,
             serve_node_name: None,
         };
-        let backup = BackupFile::export(&[f], &[], &[], "now".into());
+        let backup = BackupFile::export(&[f], &[], &[], &[], "now".into());
         assert_eq!(backup.version, BACKUP_VERSION);
         assert!(!backup.forwards[0].has_stored_password);
         let json = backup.to_json().expect("json");
@@ -484,6 +550,7 @@ mod tests {
                 var("USER", false, "kalfian", false),
                 var("PASS", true, "", true),
             ],
+            &[],
             "now".into(),
         );
         let json = backup.to_json().expect("json");
@@ -522,10 +589,46 @@ mod tests {
     #[test]
     fn older_backups_without_variables_still_parse() {
         let raw = r#"{ "version": 2, "forwards": [], "groups": [] }"#;
-        assert!(parse_backup(raw.as_bytes())
-            .expect("parse")
-            .variables
-            .is_empty());
+        let backup = parse_backup(raw.as_bytes()).expect("parse");
+        assert!(backup.variables.is_empty());
+        assert!(
+            backup.agents.is_none(),
+            "missing agents marks a legacy backup (None), distinct from an explicit empty list"
+        );
+    }
+
+    fn agent(id: &str, name: &str) -> crate::state::models::AgentConfig {
+        crate::state::models::AgentConfig {
+            id: id.into(),
+            name: name.into(),
+            kind: crate::state::models::AgentKind::Web,
+            group_id: None,
+            forward_id: None,
+            url: "http://127.0.0.1:43080/".into(),
+            health_path: "/".into(),
+        }
+    }
+
+    #[test]
+    fn export_includes_agents_and_roundtrips() {
+        let agents = vec![agent("a1", "Alpha"), agent("a2", "Beta")];
+        let backup = BackupFile::export(&[], &[], &[], &agents, "now".into());
+        let json = backup.to_json().expect("json");
+        assert!(json.contains("\"agents\""));
+        assert!(json.contains("http://127.0.0.1:43080/"));
+        let parsed = parse_backup(json.as_bytes()).expect("parse");
+        assert_eq!(parsed.agents, Some(agents));
+    }
+
+    #[test]
+    fn export_always_writes_an_agents_section_even_when_empty() {
+        let backup = BackupFile::export(&[], &[], &[], &[], "now".into());
+        let json = backup.to_json().expect("json");
+        assert!(json.contains("\"agents\": []"));
+        assert_eq!(
+            parse_backup(json.as_bytes()).expect("parse").agents,
+            Some(vec![])
+        );
     }
 
     #[test]

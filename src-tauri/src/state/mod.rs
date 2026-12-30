@@ -539,6 +539,13 @@ impl AppState {
         }
     }
 
+    /// Replace the entire agent list (reorder / backup replace). RAM-only.
+    pub fn replace_agents(&self, agents: Vec<AgentConfig>) {
+        if let Ok(mut g) = self.agents.write() {
+            *g = agents;
+        }
+    }
+
     /// Hold while checking and applying an agent change (unique name check).
     pub async fn lock_agents(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.agents_lock.lock().await

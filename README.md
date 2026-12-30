@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="#download"><b>Download Agent Portal v2.6.1</b></a> ·
+  <a href="#download"><b>Download Agent Portal v2.7.0</b></a> ·
   <a href="#why-agent-portal">Why Agent Portal?</a> ·
   <a href="#agents">How agents work</a> ·
   <a href="#android">Android</a> ·
@@ -142,10 +142,12 @@ origin, so sessions do not transfer from the loopback origin (one re-sign-in per
 
 ### The left rail auto-hides
 
-After 30 seconds without key presses (or clicks/scrolls) the rail folds away to just the
-destination icons — Agents, Connections, Activity, Settings. Clicking any icon brings the
-menu back; a chevron at the rail foot collapses/expands it manually, and the preference is
-remembered across restarts. In collapsed mode each agent is a small tile: a 1–2 letter
+By default, after 30 seconds without key presses (or clicks/scrolls) the rail folds away
+to just the destination icons — Agents, Connections, Activity, Settings. Clicking any icon
+brings the menu back; a chevron at the rail foot collapses/expands it manually, and the
+preference is remembered across restarts. Tune it in **Settings → Appearance → Auto-hide
+left menu**: turn it off (the rail then stays open) or change the idle wait in seconds
+(1–3600). In collapsed mode each agent is a small tile: a 1–2 letter
 monogram (DK, KT, KA…), a group-colour edge, and the activity dot as a corner badge — so
 you can still tell agents apart at 52px wide.
 
@@ -153,7 +155,7 @@ you can still tell agents apart at 52px wide.
 
 Grab the latest Windows installer from
 [**GitHub Releases**](https://github.com/brianmoney/agent-portal/releases/latest)
-(`Agent Portal_2.6.1_x64-setup.exe`), run it, and configure your first agent:
+(`Agent Portal_2.7.0_x64-setup.exe`), run it, and configure your first agent:
 
 1. **Connections** — add (or reuse) the SSH forward your agent needs.
 2. **Agents → +** — name it, pick its kind (DSH / OpenCode / web), choose the tunnel
@@ -222,8 +224,9 @@ Agent Portal inherits Tunnel Pilot's mature tunnel engine:
   so an impostor server cannot receive your password or traffic.
 - **Auto-Reconnect & Keep-Alive** — Configurable backoff, SSH keep-alive liveness, and
   wake-from-sleep recovery.
-- **Backup & Restore** — Export/import configurations as JSON (passwords excluded for
-  security; identity file paths included). Non-destructive **merge** or **replace** import.
+- **Backup & Restore** — Export/import configurations as JSON (tunnels, groups, variables
+  and agents; passwords excluded for security, identity file paths included).
+  Non-destructive **merge** or **replace** import.
 - **Launch at Login** — Start Agent Portal automatically when you log in (release builds
   only; debug builds deliberately skip autostart registration).
 - **Signed Auto-Updates** — Update bundles are **minisign-signed** and verified against a

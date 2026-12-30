@@ -234,6 +234,10 @@ export interface AppSettings {
   themeMode: ThemeMode;
   /** Pure-black backgrounds in dark mode (OLED). Only affects dark surfaces. */
   oledMode: boolean;
+  /** Auto-hide the left menu to icons after a period of inactivity (default true). */
+  railAutoHide: boolean;
+  /** Idle seconds before the left menu auto-hides, clamped 1..=3600 (default 30). */
+  railAutoHideSec: number;
   autoReconnect: boolean;
   autoReconnectDelaySec: number;
   autoReconnectMaxRetries: number;
@@ -318,6 +322,8 @@ export interface BackupFile {
   groups: TunnelGroup[]; // [] when importing a v1 backup
   /** Plain values, and secret variables by name only. Absent in older backups. */
   variables?: Variable[];
+  /** Agents (base URLs only, no tokens or sign-in links). Absent in older backups. */
+  agents?: AgentConfig[];
 }
 
 export type ImportMode = "replace" | "merge";
@@ -326,6 +332,10 @@ export interface ImportResult {
   imported: number;
   skipped: number;
   replaced: boolean;
+  /** Agents added by the import. */
+  agentsImported: number;
+  /** Agents skipped as duplicates (merge only). */
+  agentsSkipped: number;
 }
 
 // --- CLI on PATH (spec 02 §6.8 / 03 §20) ---

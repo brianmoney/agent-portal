@@ -67,6 +67,10 @@ replaces the tabs. Rationale:
 - The rail is where a persistent global search/⌘K affordance and the
   active-connection count live — always visible, unlike a buried tab.
 - Rail collapses to icon-only at the compact breakpoint (see §3), preserving room.
+- When **Appearance → Auto-hide left menu** is on, the rail also auto-collapses to
+  icons-only after the configured idle wait (default 30s, 1–3600s); off means it
+  never auto-collapses. The chevron toggle and clicking a rail item still expand it
+  manually, and the collapsed state persists independently of the setting.
 
 Three destinations (same three as v1, renamed for clarity):
 
@@ -117,8 +121,9 @@ v1: fixed 700×600, non-resizable. v2: **resizable.**
 
 ### Titlebar / drag / window chrome (Tauri v2) — **platform-split**
 
-Window chrome is **not uniform** across platforms. macOS gets a custom transparent
-titlebar (v1 continuity); Windows/Linux use **native OS decorations**.
+Window chrome is **not uniform** across platforms. macOS and Windows get a custom
+titlebar (macOS transparent with native traffic lights; Windows frameless with
+custom window controls); Linux uses **native OS decorations**.
 
 - **macOS — custom transparent titlebar.** `titleBarStyle: Overlay` (transparent,
   full-size content). A `--titlebar-h` (40px) region at the top is the drag handle:
@@ -127,19 +132,38 @@ titlebar (v1 continuity); Windows/Linux use **native OS decorations**.
   **traffic-light buttons visible** (v1 shifted to visible in 1.4.x — continuity),
   inset via `trafficLightPosition`. Left-pad the rail header by ~76px so the rail
   title clears the lights. The app renders **no custom min/max/close** controls —
-  the traffic lights own those.
-- **Windows / Linux — native OS decorations.** `decorations: true`. The OS draws
-  the real title bar (title text + minimize/maximize/close) and owns **drag, snap,
+  the traffic lights own those. The active agent name is centered in this bar.
+- **Windows — custom frameless titlebar.** `decorations: false` is set at runtime
+  in Rust setup (before the first show; the window boots hidden), while
+  `tauri.conf.json` keeps `decorations: true` for the other platforms. A
+  `--titlebar-h` (40px) region at the top is the drag handle
+  (`data-tauri-drag-region`, which also gives native double-click-maximize on
+  Windows); interactive children must set `data-tauri-drag-region="false"`. The
+  app name sits left (12px padding), the active agent name is centered against the
+  **full** titlebar width, and a right-aligned group holds real minimize /
+  maximize-restore / close buttons (46px wide, Lucide glyphs, `aria-label` +
+  `title`) that never start a drag. Close goes through the same hide-on-close
+  handler as the native close button. The ⌘K affordance lives in the toolbar, not
+  a titlebar.
+- **Linux — native OS decorations.** `decorations: true`. The OS draws the real
+  title bar (title text + minimize/maximize/close) and owns **drag, snap,
   double-click-maximize, and Aero/tiling behavior**. Do **not** render a custom
   titlebar, custom window controls, or a `data-tauri-drag-region` here — the app
   content starts directly below the OS chrome, and the rail header needs no
   traffic-light padding. The ⌘K affordance lives in the toolbar, not a titlebar.
+- **Active agent in the title.** While an agent canvas is open, the window and
+  document title is `Agent Portal — <active agent name>`; with no active agent it
+  is plain `Agent Portal`. macOS and Windows also center the active agent name in
+  their custom titlebar. Linux relies on the native title text.
 - **Implication for the top drag-region wireframe below:** it depicts macOS. On
-  Windows/Linux the "drag region (40px)" row is replaced by the native OS title bar
-  and the content grid (rail + content) begins immediately under it.
+  Windows the same 40px drag-region row carries the app name left, the centered
+  active agent name, and the window controls right. On Linux the "drag region
+  (40px)" row is replaced by the native OS title bar and the content grid (rail +
+  content) begins immediately under it.
 - The app lives in the **tray** and hides-on-close on all platforms (parity).
-  Close (native close button on Win/Linux, red traffic light on macOS) = hide
-  window + keep running; quit is explicit (tray menu / ⌘Q). Backend owns tray.
+  Close (custom close button on Windows, native close button on Linux, red traffic
+  light on macOS) = hide window + keep running; quit is explicit (tray menu / ⌘Q).
+  Backend owns tray.
 
 ```
 ┌───────────────────────────────────────── drag region (40px) ─────────────┐
@@ -354,11 +378,14 @@ COMMAND LINE
 
 APPEARANCE
   Theme      [ ☾ System ][ ☀ Light ][ ☾ Dark ]   ← segmented, 3 icons
+  Auto-hide left menu                                        ◯──●
+      └ (when on) Wait (seconds) [ 30 ]
 
 BACKUP & RESTORE
   Export configuration                                    [ Export → ]
   Import configuration                                    [ Import ← ]
-      └ Exports exclude passwords; identity-file paths are kept.
+      └ Exports exclude passwords; tunnels, groups, variables and agents are included.
+        Identity-file paths are kept.
 
 ──────────────────────────────────────────
 Tunnel Pilot v2.0.0 · check for updates
@@ -369,7 +396,12 @@ Tunnel Pilot v2.0.0 · check for updates
 - **Theme** = 3-icon segmented control (parity), active segment `--accent-subtle-2`
   fill + `--accent-text`. Icons: System (monitor), Light (sun), Dark (moon) —
   Lucide.
-- Auto-reconnect / auto-update sub-options **animate open** (`--dur-fast` height +
+- **Auto-hide left menu** collapses the rail to icons-only after the configured
+  seconds of inactivity. Toggling it off stops the timer (the rail never
+  auto-collapses); the manual chevron toggle and clicking a rail item still expand
+  it. The **Wait (seconds)** sub-option takes whole seconds clamped to 1–3600
+  (default 30) and is disabled when the toggle is off.
+- Auto-reconnect / auto-hide sub-options **animate open** (`--dur-fast` height +
   fade) when their parent toggle is on; collapsed and non-focusable when off.
 - **Command line** (macOS/Linux only — the group is *not rendered at all* when
   `cliShimStatus().supported` is false, and stays hidden until the on-mount status
@@ -396,8 +428,11 @@ Tunnel Pilot v2.0.0 · check for updates
   writes `AppSettings.autoInstallCli`; its subtitle states the silent-only rule.
 - **Backup rows are full-width clickable** (a v1.4.2 fix — keep them clickable, not
   just the trailing button). Export → native save dialog; Import ← native open
-  dialog, then a confirm dialog summarizing "N tunnels will be imported / M will be
-  overwritten" before applying.
+  dialog, then a confirm dialog explaining the selected mode: Replace removes all
+  current tunnels and agents before importing, Merge adds new tunnels and agents from
+  the backup and keeps existing ones (duplicates skipped). Import mode row subtitles
+  and export copy mention that tunnels, groups, variables and agents are included
+  (passwords excluded; identity-file paths kept).
 - Footer: version (`mono-sm --text-3`) + "check for updates" link.
 
 ---
@@ -717,7 +752,9 @@ to v2.1 — v2.0 ships a fully-crafted list-only surface with no dependency on t
    with white text to meet WCAG AA (4.62:1). Locked in `design-tokens.md §3`.
 4. **Window chrome — RESOLVED: platform-split.** macOS = custom transparent
    titlebar with visible traffic lights + `data-tauri-drag-region` (v1 continuity).
-   Windows/Linux = native OS decorations (title bar + min/max/close) owning
+   Windows = custom frameless titlebar (app name left, centered active agent name,
+   custom min/max/close controls) with `decorations: false` set at runtime.
+   Linux = native OS decorations (title bar + min/max/close) owning
    drag/snap/maximize; no custom controls or drag region there (§3 rewritten).
 5. **Filter + ⌘K — RESOLVED: KEEP BOTH.** Lightweight per-screen filter input
    (Connections/Activity) *and* the global command palette (⌘/Ctrl+K). They serve

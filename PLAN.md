@@ -991,3 +991,177 @@ popups from agent pages could not open anywhere.
   check next: in a canvas, click an external link and a `mailto:` — both
   should open in the default browser with the canvas unmoved; click a
   `target="_blank"` same-agent link — it should load in the canvas.
+
+### Left-menu reorder: agents within/across groups, groups themselves (2026-12-29)
+
+Feedback: moving agents within groups and groups within the left menu should be
+possible directly from the rail.
+
+- **Backend (desktop commands; Tauri-free ops)**:
+  - `ops::agents::assign_group` + `assign_agent_group(agent_id, group_id)` — moves an
+    agent to a folder (`Some("")`/null = Ungrouped), validates the target group, and
+    appends it last within the folder; persists and emits `agents://changed`.
+  - `ops::agents::reorder` + `reorder_agents(ordered_ids)` — same contract as
+    `reorder_forwards` (known ids in requested order, omitted appended in relative
+    order, unknown ignored).
+  - `ops::groups::reorder` + `reorder_groups(ordered_ids)` — reorders folders and
+    renumbers `order` 0..n; added to the web dispatcher too (shared group state).
+  - `AppState::replace_agents` RAM helper; unit tests for the pure reorder helpers and
+    `assign_group` validation/ordering. `spec/02-ARCHITECTURE.md` §6.2/§6.10 updated.
+- **Frontend**:
+  - `ipc.ts`: `assignAgentGroup`, `reorderAgents`, `reorderGroups` typed wrappers.
+  - `agentGroups.ts`: `orderedGroupIds`, `moveIdTo(ids, dragged, target, "before"|"after")`,
+    `swapIds` (+ tests).
+  - `App.svelte` rail: HTML5 drag-and-drop on agent and group rows (not in the
+    compact/collapsed rail). Drop an agent on a same-group row to reorder (top/bottom
+    half = before/after insertion line); drop it on another group's header/row to move
+    it into that group; while dragging a grouped agent an explicit **Ungrouped** drop
+    zone appears so it can be moved out. Drag a group row onto another group row to
+    reorder groups. `Alt+ArrowUp/Down` reorders a focused agent within its group or a
+    focused group among groups; an `aria-live` announcer describes moves. No optimistic
+    store mutation — the backend event drives the order; failures show a toast.
+- **Verification**: `pnpm check`, `pnpm lint`, `pnpm test` (294, incl. 16
+  `agentGroups` tests), `cargo check`, `cargo check --tests` green.
+  `cargo test` remains blocked by the known `0xc0000139` exit on this machine.
+
+### Custom Windows title bar with centered active agent (2026-12-30)
+
+Feedback: on Windows the native title bar showed `Agent Portal — <agent>`
+left-aligned, but the active agent name should be centered. Windows' native title
+bar cannot center its text, so the app now draws its own title bar there
+(approved: app name left, active agent name centered, custom window controls
+right), mirroring the macOS custom title bar. macOS behavior is unchanged.
+
+- **Frontend:**
+  - `lib/ui/platform.ts` adds `isWindows()`; `App.svelte` uses
+    `customTitlebar = mac || win` so the titlebar renders on Windows too, with
+    `class:win` (12px left padding vs 76px for the macOS traffic lights). The
+    app name stays left and the active agent label stays absolutely centered at
+    50% of the **full** titlebar width; macOS renders no window controls.
+  - Windows adds a right-aligned `.window-controls` group
+    (`data-tauri-drag-region="false"`, margin-left auto) with three real
+    `<button type="button">` controls — Minimize (`minus`), Maximize/Restore
+    (`maximize`/`restore`, switching with state, aria-label/title switch),
+    Close (`x`) — with hover/active/focus-visible styles; close hovers
+    `#E81123` with a white icon. `icons.ts` adds the Lucide `minus`,
+    `maximize` and `restore` glyphs (restore reuses `copy`'s geometry).
+  - `lib/ui/windowControls.ts`: Tauri-free at import; dynamically imports
+    `@tauri-apps/api/window` behind the `isWeb` guard with try/catch.
+    `minimizeWindow`, `toggleMaximizeWindow`, `closeWindow` are
+    fire-and-forget and swallow/log errors; `trackMaximized(onChange)` reports
+    initial `isMaximized()`, updates on `win.onResized`, and returns an
+    unlisten cleanup (no-op on failure). `App.svelte` subscribes in `onMount`
+    only when `win` and unlistens in `onDestroy`.
+  - Drag, snap and double-click-maximize stay Tauri's built-in
+    `data-tauri-drag-region` behavior (not reimplemented).
+  - `windowTitle.ts` is untouched (native title still syncs for the taskbar).
+- **Native chrome:** `lib.rs` setup, under `#[cfg(windows)]` and before the
+  first show (window boots hidden), gets the `"main"` webview window and calls
+  `set_decorations(false)`, logging a `tracing::warn!` on error rather than
+  panicking. `tauri.conf.json` keeps `decorations: true` for macOS/Linux.
+- **Capabilities:** `capabilities/default.json` adds
+  `core:window:allow-minimize`, `core:window:allow-toggle-maximize` and
+  `core:window:allow-is-maximized` (close/start-dragging were already granted;
+  resize events come with `core:default`).
+- **Docs:** `spec/05-UI-UX-SPEC.md` §3 + the §19 window-chrome resolution now
+  describe macOS (custom transparent titlebar, centered agent name), Windows
+  (custom frameless titlebar + custom controls) and Linux (native decorations).
+- **Verification:** `pnpm check` (0 errors/0 warnings), `pnpm lint` (prettier
+  + eslint clean), `pnpm test` (298 passing, 28 files), `cargo check` green,
+  `cargo fmt --check` green (also collapsed one pre-existing rustfmt drift line
+  in `src-tauri/src/platform/browser.rs`). GUI not run from a tool shell;
+  interactive Windows check is next.
+
+### Backup export/import includes agents (2026-12-30)
+
+QoL: the existing tunnel backup export/import (desktop file path and web text)
+now carries the Agents list too, with the same Replace/Merge semantics as
+forwards/groups/variables.
+
+- **Backup format (`storage/backup.rs`):** `BackupFile` gains `agents:
+  Option<Vec<AgentConfig>>` (`#[serde(default)]`; current exports always write it,
+  possibly empty; `BACKUP_VERSION` stays 2). Absent means a legacy pre-agents backup:
+  Replace keeps the current agents (an unknown section must not wipe them) with
+  dangling forward/group references cleared against the post-import state, and Merge
+  adds none; an explicit `"agents": []` clears them on Replace. Verified by tests. Agents are base URLs only (no tokens/sign-in links) and are cloned as-is on
+  export.
+  `plan_import` now also returns the backup-forward-id -> final-forward-id map
+  (Replace identity; Merge id dup -> its id, natural-key dup -> existing forward
+  id, new -> its id). `ImportResult` gains `agentsImported`/`agentsSkipped`
+  (`imported`/`skipped` stay forwards-only).
+- **Agent planning (`ops/backup.rs`):** pure `plan_agent_import` reuses the shared
+  `ops::agents` validation helpers (now `pub(crate)`): `normalize_name`,
+  `normalize_url` (http(s) only, no credentials/query/fragment, loopback port,
+  localhost -> 127.0.0.1, *.ts.net http -> https), `normalize_health_path`.
+  Invalid entries are dropped; non-uuid/duplicate ids get a fresh uuid v4;
+  duplicate case-insensitive names within the backup keep the first (valid ids are
+  canonicalized to lowercase uuids). Replace replaces the agents list; Merge
+  appends agents whose id and case-insensitive name are absent, counting skipped
+  duplicates. A legacy backup without `agents` leaves current agents untouched. References are sanitized against
+  post-import forwards/groups: `groupId` must name a final group else None;
+  `forwardId` is remapped through the id map, must name a final forward, and
+  must match that forward's loopback listener/bind (shared
+  `forward_listener_matches`, the same rules as `check_forward_listener`) else
+  None (agent stays a direct-URL entry). A forward's group is never inherited.
+  No agent secrets exist to strip.
+- **Apply (`ops/backup.rs::import_backup_bytes`):** holds `lock_agents()`
+  alongside `lock_variables()` (no other path locks both), replaces/persists/emits
+  agents with forwards/groups; Replace still stops live tunnels first. The log
+  line includes agent imported/skipped counts.
+- **Frontend:** `types.ts` `BackupFile.agents?` + `ImportResult` agent counters;
+  `SettingsView.svelte` export/import-mode/confirm copy mentions agents; import
+  toast reports `Imported N tunnels[, M agents]` plus skipped counts (unchanged
+  wording when no agents). Tests/mocks updated + toast assertions added.
+- **Docs:** `spec/04-DATA-MODEL.md` §11 (format/TS/shape/rules),
+  `spec/02-ARCHITECTURE.md` §6.5 (`ImportResult` shape + export note),
+  `spec/05-UI-UX-SPEC.md` backup copy/dialog summary.
+- **Verification:** `pnpm check` 0 errors/0 warnings; `pnpm lint` clean
+  (prettier + eslint); `pnpm test` 299 passing (28 files); `cargo check` green;
+  `cargo check --tests` green; `cargo fmt --check` green; `cargo clippy
+  --manifest-path src-tauri\Cargo.toml --all-targets -- -D warnings` green.
+  `cargo test` running is still blocked on this machine by the known
+  `0xc0000139`; GUI not launched.
+
+### Left-menu auto-hide setting (2026-12-30)
+
+Feedback: the left menu auto-collapsed to icons after a hard-coded 30s with no
+way to turn it off or change the wait. It is now a persisted Settings preference.
+
+- **Backend (`state/models.rs`):** `AppSettings` gains `rail_auto_hide: bool`
+  (serde default `default_true`, so true preserves the old behavior) and
+  `rail_auto_hide_sec: u32` (serde default `default_rail_auto_hide_sec` = 30),
+  both in `impl Default`; every field keeps its per-field `#[serde(default)]
+  merge pattern. Partial settings tests assert the new defaults.
+- **Frontend types:** `AppSettings` gains `railAutoHide: boolean` and
+  `railAutoHideSec: number`; all test fixtures updated.
+- **Behavior (`App.svelte`):** the timeout is derived from `$settings`
+  (`railAutoHide ?? true`, `railAutoHideSec ?? 30`), clamped to 1..=3600 whole
+  seconds before `× 1000` so a hand-edited config cannot loop instantly or
+  overflow. The idle effect tracks `navCollapsed`, `railAutoHide` and
+  `railAutoHideSec`: turning auto-hide off cancels the timer, turning it on or
+  changing the wait re-arms with the new delay. Off never auto-collapses; the
+  manual chevron toggle and clicking a rail item still expand it; listeners,
+  cleanup, localStorage persistence and compact (<640px) icon-only behavior are
+  unchanged.
+- **Settings UI (`SettingsView.svelte` + `Input.svelte`):** Appearance gets an
+  "Auto-hide left menu" Toggle (sub: "Collapse the menu to icons after a period
+  of inactivity.") before OLED black, followed by an animated `.sub-options`
+  block with a "Wait (seconds)" number `Input` (110px field, min 1, max 3600,
+  step 1, disabled when off, aria-label "Auto-hide wait in seconds"). `Input`
+  gains an optional `onchange?: (value: string) => void` prop. The wait uses a
+  writable-derived local string draft that re-syncs from
+  `$settings.railAutoHideSec` when settings advance (typing never changes the
+  store; lint's `svelte/prefer-writable-derived` prefers this over
+  `$state` + `$effect`); on commit (blur/Enter) it parses an integer, falls
+  back to the current setting for empty/NaN, clamps to 1..=3600, patches only
+  when changed, and always snaps the draft back to the canonical value.
+- **Tests:** `SettingsView.svelte.test.ts` covers toggling the switch
+  (`railAutoHide: false`), sub-options open/enabled when on, input disabled
+  when off, and commits for 45 → 45, 0 → 1, 99999 → 3600.
+- **Docs:** `spec/04-DATA-MODEL.md` §3 (struct/TS/defaults table) and
+  `spec/05-UI-UX-SPEC.md` §2 + §6 (auto-hide row, wait sub-option, behavior).
+- **Verification:** `pnpm check` 0 errors/0 warnings; `pnpm lint` clean
+  (prettier + eslint); `pnpm test` 305 passing (28 files); `cargo check` green;
+  `cargo check --tests` green; `cargo fmt --check` green; `cargo clippy
+  --all-targets -- -D warnings` green. `cargo test` remains blocked by the
+  known `0xc0000139` on this machine; GUI not launched.

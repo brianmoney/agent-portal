@@ -44,7 +44,7 @@ const ACTIVITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 ///   saved base URL; HTTPS uses the default 443 port then;
 /// - no embedded credentials, no query, no fragment: a token or pairing link is
 ///   a secret and is never persisted (PLAN.md §3.5).
-fn normalize_url(raw: &str) -> Result<String, AppError> {
+pub(crate) fn normalize_url(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(
@@ -131,7 +131,7 @@ fn normalize_url(raw: &str) -> Result<String, AppError> {
 }
 
 /// `healthPath` is an absolute path on the agent's origin (`/` by default).
-fn normalize_health_path(raw: &str) -> Result<String, AppError> {
+pub(crate) fn normalize_health_path(raw: &str) -> Result<String, AppError> {
     let path = raw.trim();
     let path = if path.is_empty() { "/" } else { path };
     if !path.starts_with('/') {
@@ -151,7 +151,7 @@ fn normalize_health_path(raw: &str) -> Result<String, AppError> {
     Ok(path.to_string())
 }
 
-fn normalize_name(raw: &str) -> Result<String, AppError> {
+pub(crate) fn normalize_name(raw: &str) -> Result<String, AppError> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(AppError::InvalidInput("agent name is required".into()));
@@ -170,6 +170,24 @@ fn name_in_use(agents: &[AgentConfig], name: &str, except_id: Option<&str>) -> b
         .any(|a| Some(a.id.as_str()) != except_id && a.name.eq_ignore_ascii_case(name))
 }
 
+fn is_loopback_host(host: Option<&str>) -> bool {
+    matches!(host, Some("127.0.0.1" | "localhost" | "::1" | "[::1]"))
+}
+
+fn is_listener_bind_address(bind: &str) -> bool {
+    matches!(bind, "127.0.0.1" | "0.0.0.0" | "::" | "[::]")
+}
+
+/// Whether `parsed` points at `forward`'s loopback listener: loopback host, the
+/// forward's local port, and a bind address reachable at 127.0.0.1. Pure — the
+/// same rules as [`check_forward_listener`], shared with backup import planning
+/// so a restored agent reference follows the identical compatibility contract.
+pub(crate) fn forward_listener_matches(parsed: &Url, forward: &ForwardConfig) -> bool {
+    is_loopback_host(parsed.host_str())
+        && parsed.port().unwrap_or(0) == forward.local_port
+        && is_listener_bind_address(&forward.local_bind_address)
+}
+
 /// A forward-backed agent must point at that forward's loopback listener, or
 /// the canvas would load an unrelated port.
 fn check_forward_listener(
@@ -183,10 +201,7 @@ fn check_forward_listener(
     let forward = state
         .get_config(id)
         .ok_or_else(|| AppError::NotFound(format!("forward {id}")))?;
-    if !matches!(
-        parsed.host_str(),
-        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
-    ) {
+    if !is_loopback_host(parsed.host_str()) {
         return Err(AppError::InvalidInput(format!(
             "a forward-backed agent must use that forward's loopback listener, e.g. http://127.0.0.1:{}/ — leave the tunnel forward unset for a direct tailnet-host URL",
             forward.local_port
@@ -200,7 +215,7 @@ fn check_forward_listener(
         )));
     }
     let bind = forward.local_bind_address.as_str();
-    if !matches!(bind, "127.0.0.1" | "0.0.0.0" | "::" | "[::]") {
+    if !is_listener_bind_address(bind) {
         return Err(AppError::InvalidInput(format!(
             "forward '{}' listens on {bind}, so it is not reachable at 127.0.0.1; bind it to 127.0.0.1 or 0.0.0.0",
             forward.name
@@ -308,6 +323,73 @@ pub async fn delete(state: &std::sync::Arc<AppState>, id: &str) -> Result<(), Ap
         state.emit_agents_changed();
     }
     Ok(())
+}
+
+/// Move an agent into a folder (or `None` = ungrouped), persisting the change.
+/// `Some("")` means Ungrouped, like the create/update form sentinel. The moved
+/// agent goes to the END of the list so it sorts last within its new folder.
+/// No name/URL revalidation — this only changes folder membership.
+pub async fn assign_group(
+    state: &std::sync::Arc<AppState>,
+    agent_id: String,
+    group_id: Option<String>,
+) -> Result<(), AppError> {
+    let _guard = state.lock_agents().await;
+    let mut agents = state.agents_snapshot();
+    let index = agents
+        .iter()
+        .position(|a| a.id == agent_id)
+        .ok_or_else(|| AppError::NotFound(format!("agent {agent_id}")))?;
+
+    let group_id = group_id.filter(|gid| !gid.is_empty());
+    // Reject an unknown target group so an agent never points at a dead folder.
+    if let Some(gid) = &group_id {
+        if !state.groups_snapshot().iter().any(|g| &g.id == gid) {
+            return Err(AppError::NotFound(format!("group {gid}")));
+        }
+    }
+
+    let mut agent = agents.remove(index);
+    agent.group_id = group_id;
+    agents.push(agent);
+    state.replace_agents(agents);
+    state.persist_agents().await?;
+    state.emit_agents_changed();
+    Ok(())
+}
+
+/// Set the agent display order to `ordered_ids`. Any live ids not present in
+/// the list are appended in their existing relative order (defensive against a
+/// stale/partial reorder request), and unknown ids are ignored — the same
+/// contract as `ops::forwards::reorder`.
+pub async fn reorder(
+    state: &std::sync::Arc<AppState>,
+    ordered_ids: &[String],
+) -> Result<(), AppError> {
+    let _guard = state.lock_agents().await;
+    let reordered = reorder_agents(state.agents_snapshot(), ordered_ids);
+    state.replace_agents(reordered);
+    state.persist_agents().await?;
+    state.emit_agents_changed();
+    Ok(())
+}
+
+/// Reorder `current` to match `ordered_ids`: known ids first in requested
+/// order, then any agent the request omitted in its existing relative order
+/// (never drop an agent), ignoring ids not in `current`. Pure — unit-testable.
+fn reorder_agents(current: Vec<AgentConfig>, ordered_ids: &[String]) -> Vec<AgentConfig> {
+    let mut reordered: Vec<AgentConfig> = Vec::with_capacity(current.len());
+    for id in ordered_ids {
+        if let Some(agent) = current.iter().find(|a| &a.id == id) {
+            reordered.push(agent.clone());
+        }
+    }
+    for agent in &current {
+        if !ordered_ids.contains(&agent.id) {
+            reordered.push(agent.clone());
+        }
+    }
+    reordered
 }
 
 // --- Launch orchestration (PLAN.md §4.2) ---
@@ -924,5 +1006,76 @@ mod tests {
         assert_eq!(status_count(&wrong_type), None);
         let bare_array: serde_json::Value = serde_json::json!([{}, {}]);
         assert_eq!(status_count(&bare_array), None);
+    }
+
+    fn agent(id: &str) -> AgentConfig {
+        AgentConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: AgentKind::Web,
+            group_id: None,
+            forward_id: None,
+            url: "http://127.0.0.1:43080/".into(),
+            health_path: "/".into(),
+        }
+    }
+
+    #[test]
+    fn reorder_agents_moves_known_ids_and_preserves_omitted() {
+        let current = vec![agent("a"), agent("b"), agent("c")];
+        // Request reverses b,c and omits a + names an unknown id.
+        let ordered = vec!["c".to_string(), "b".to_string(), "zzz".to_string()];
+        let out = reorder_agents(current, &ordered);
+        // Requested known ids first (c, b), then the omitted one (a); unknown dropped.
+        assert_eq!(
+            out.iter().map(|a| a.id.clone()).collect::<Vec<_>>(),
+            ["c", "b", "a"]
+        );
+    }
+
+    #[tokio::test]
+    async fn assign_group_moves_agent_to_end_and_validates_target() {
+        use crate::state::models::TunnelGroup;
+        use crate::state::AppState;
+        use std::sync::Arc;
+
+        let state = Arc::new(AppState::new_headless());
+        for id in ["a", "b", "c"] {
+            state.upsert_agent(agent(id));
+        }
+        state.upsert_group(TunnelGroup {
+            id: "g1".into(),
+            name: "Group".into(),
+            color: None,
+            order: 0,
+            collapsed: false,
+        });
+
+        // Moving an agent into a known group sets groupId and moves it last.
+        assign_group(&state, "a".into(), Some("g1".into()))
+            .await
+            .expect("assign");
+        let agents = state.agents_snapshot();
+        assert_eq!(
+            agents.iter().map(|a| a.id.clone()).collect::<Vec<_>>(),
+            ["b", "c", "a"]
+        );
+        assert_eq!(agents[2].group_id.as_deref(), Some("g1"));
+
+        // `Some("")` means ungrouped.
+        assign_group(&state, "a".into(), Some(String::new()))
+            .await
+            .expect("ungroup");
+        assert_eq!(state.get_agent("a").and_then(|a| a.group_id), None);
+
+        // Unknown target group and missing agent are NotFound.
+        assert!(matches!(
+            assign_group(&state, "a".into(), Some("nope".into())).await,
+            Err(AppError::NotFound(msg)) if msg == "group nope"
+        ));
+        assert!(matches!(
+            assign_group(&state, "missing".into(), None).await,
+            Err(AppError::NotFound(msg)) if msg == "agent missing"
+        ));
     }
 }

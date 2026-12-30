@@ -3,16 +3,28 @@
   import { fade } from "svelte/transition";
   import type { AgentConfig, TunnelGroup } from "./lib/types";
   import { connectedCount } from "./lib/stores/forwards";
-  import { keychainUnavailable } from "./lib/stores/settings";
+  import { keychainUnavailable, settings } from "./lib/stores/settings";
   import {
     agents,
     requestAddAgent,
     requestEditAgent,
   } from "./lib/stores/agents";
   import { groups } from "./lib/stores/groups";
-  import { updateGroup } from "./lib/ipc";
-  import { agentMonogram, groupAgentSections } from "./lib/agentGroups";
+  import {
+    assignAgentGroup,
+    reorderAgents,
+    reorderGroups,
+    updateGroup,
+  } from "./lib/ipc";
+  import {
+    agentMonogram,
+    groupAgentSections,
+    moveIdTo,
+    orderedGroupIds,
+    swapIds,
+  } from "./lib/agentGroups";
   import { groupColorVar } from "./lib/ui/groupColors";
+  import { pushToast } from "./lib/ui/toast";
   import {
     activeAgentId,
     agentActivity,
@@ -30,9 +42,16 @@
     showAgentList,
   } from "./lib/agentWorkspace";
   import { activeView, type ViewId } from "./lib/ui/view";
-  import { isMacOS } from "./lib/ui/platform";
+  import { isMacOS, isWindows } from "./lib/ui/platform";
   import { isWeb } from "./lib/runtime";
   import { isInsecureRemote } from "./lib/platform";
+  import { appWindowTitle, setWindowTitle } from "./lib/ui/windowTitle";
+  import {
+    closeWindow,
+    minimizeWindow,
+    toggleMaximizeWindow,
+    trackMaximized,
+  } from "./lib/ui/windowControls";
   import { paletteOpen, togglePalette } from "./lib/stores/palette";
   import { requestAddForm } from "./lib/stores/commands";
   import SidebarItem from "./lib/components/ui/SidebarItem.svelte";
@@ -45,10 +64,28 @@
   import LogsView from "./lib/routes/LogsView.svelte";
   import SettingsView from "./lib/routes/SettingsView.svelte";
 
-  // The custom titlebar is window chrome: only a Tauri window on macOS has one.
-  // A browser on a Mac (web mode) keeps its own.
+  // The custom titlebar is window chrome: Tauri windows on macOS and Windows
+  // have one. A browser (web mode) keeps its own; Linux keeps native OS
+  // decorations.
   const mac = !isWeb && isMacOS();
+  const win = !isWeb && isWindows();
+  const customTitlebar = mac || win;
   const insecure = isInsecureRemote();
+
+  // The active agent's name is part of the window title (and, on the custom
+  // titlebar, shown in the middle of the bar). No active agent = app only.
+  const activeAgentName = $derived.by(() => {
+    const id = $activeAgentId;
+    return id ? ($agents.find((agent) => agent.id === id)?.name ?? null) : null;
+  });
+  $effect(() => {
+    setWindowTitle(appWindowTitle(activeAgentName));
+  });
+
+  // Maximized state drives the Windows titlebar's Maximize/Restore icon.
+  let windowMaximized = $state(false);
+  let stopMaximized: (() => void) | null = null;
+  let titlebarDisposed = false;
 
   // Compact rail (icon-only) on narrow windows (spec §3 Compact < 640).
   let compact = $state(false);
@@ -86,11 +123,16 @@
     navCollapsed = !navCollapsed;
   }
 
-  // Idle auto-collapse: after 30s with no key presses (or clicks/taps/
-  // scrolls) the rail folds to icons-only. Any such activity resets the
-  // countdown; interacting with the rail itself (or expanding it manually)
-  // restarts it from scratch.
-  const NAV_IDLE_MS = 30_000;
+  // Idle auto-collapse setting (Settings → Appearance): when on, after the
+  // configured wait with no key presses (or clicks/taps/scrolls) the rail
+  // folds to icons-only; when off it never auto-collapses. The wait defaults
+  // to 30s and is clamped to 1..=3600 whole seconds so a hand-edited config
+  // cannot cause an instant loop or an overflowed timeout.
+  const railAutoHide = $derived($settings?.railAutoHide ?? true);
+  const railAutoHideSec = $derived($settings?.railAutoHideSec ?? 30);
+  const navIdleMs = $derived(
+    Math.min(3600, Math.max(1, Math.trunc(railAutoHideSec))) * 1000,
+  );
   let navIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearNavIdleTimer(): void {
@@ -102,11 +144,12 @@
 
   function armNavIdleTimer(): void {
     clearNavIdleTimer();
-    if (navCollapsed) return;
+    if (navCollapsed || !railAutoHide) return;
+    const delayMs = navIdleMs;
     navIdleTimer = setTimeout(() => {
       navIdleTimer = null;
       navCollapsed = true;
-    }, NAV_IDLE_MS);
+    }, delayMs);
   }
 
   function noteNavActivity(): void {
@@ -114,9 +157,13 @@
   }
 
   $effect(() => {
-    // Runs on mount and whenever navCollapsed flips: expanding (manually or
-    // by clicking an icon) re-arms the countdown; collapsing disarms it.
+    // Runs on mount and whenever navCollapsed or the auto-hide setting flips:
+    // expanding (manually or by clicking an icon) re-arms the countdown,
+    // collapsing disarms it, toggling off cancels it, and changing the wait
+    // re-arms with the new delay.
     void navCollapsed;
+    void railAutoHide;
+    void railAutoHideSec;
     armNavIdleTimer();
     const events: (keyof WindowEventMap)[] = [
       "keydown",
@@ -229,14 +276,384 @@
     return rows;
   });
 
+  // Only shown while dragging a grouped agent: Ungrouped has no header row,
+  // and may have no rows at all when every agent belongs to a group, so this
+  // is the explicit way to drag one out. Hidden at rest so it does not read as
+  // an empty group; it sits below the scrollable list, so it never reflows it.
+  const showUngroupedDropZone = $derived.by(() => {
+    if (iconOnly || draggingKind !== "agent" || draggingId === null) {
+      return false;
+    }
+    const dragged = $agents.find((a) => a.id === draggingId);
+    return dragged !== undefined && effectiveGroupId(dragged) !== null;
+  });
+
+  // --- Rail drag & drop + keyboard reorder --------------------------------
+  // Agents and groups are reordered through IPC; the stores are read-through
+  // mirrors, so nothing is mutated optimistically. The backend emits the new
+  // order and the rail re-renders from it. Drag state is container-local:
+  // `draggingKind`/`draggingId` identify the source; `dropTarget` holds the
+  // row currently hovered plus how a reorder should land relative to it.
+  type RailDragKind = "agent" | "group";
+  type RailDropMode = "reorder" | "assign";
+  type RailDropPosition = "before" | "after";
+  interface RailDropTarget {
+    key: string;
+    mode: RailDropMode;
+    position: RailDropPosition;
+  }
+  let draggingKind = $state<RailDragKind | null>(null);
+  let draggingId = $state<string | null>(null);
+  let dropTarget = $state<RailDropTarget | null>(null);
+  let announce = $state("");
+
+  const UNGROUPED_TARGET_KEY = "ungrouped";
+
+  function agentTargetKey(id: string): string {
+    return `agent:${id}`;
+  }
+  function groupTargetKey(id: string): string {
+    return `group:${id}`;
+  }
+
+  function isDropTargetKey(key: string): boolean {
+    return dropTarget !== null && dropTarget.key === key;
+  }
+
+  /** True for the accent insertion line rendered on a reorder target row. */
+  function isReorderInsertion(
+    key: string,
+    position: RailDropPosition,
+  ): boolean {
+    return (
+      dropTarget !== null &&
+      dropTarget.key === key &&
+      dropTarget.mode === "reorder" &&
+      dropTarget.position === position
+    );
+  }
+
+  /** Fallback "before" when the pointer position was never recorded. */
+  function dropPositionFor(key: string, mode: RailDropMode): RailDropPosition {
+    return dropTarget !== null &&
+      dropTarget.key === key &&
+      dropTarget.mode === mode
+      ? dropTarget.position
+      : "before";
+  }
+
+  /**
+   * Top half of the hovered row inserts before it, bottom half inserts after.
+   * Geometry-less synthetic events (or a detached row) fall back to "before".
+   */
+  function pointerDropPosition(e: DragEvent): RailDropPosition {
+    let rect: DOMRect | null = null;
+    if (e.currentTarget instanceof HTMLElement) {
+      rect = e.currentTarget.getBoundingClientRect();
+    }
+    if (rect === null || rect.height <= 0) {
+      let row: Element | null = null;
+      if (e.target instanceof Element) {
+        row = e.target.closest(".agent-row, .group-row");
+      }
+      if (row === null && e.currentTarget instanceof Element) {
+        row = e.currentTarget.querySelector(".agent-row, .group-row");
+      }
+      if (row instanceof HTMLElement) rect = row.getBoundingClientRect();
+    }
+    if (rect === null || rect.height <= 0) return "before";
+    return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+  }
+
+  /**
+   * Effective group of an agent in the rail — unknown/stale groupIds render
+   * under Ungrouped, matching `groupAgentSections`.
+   */
+  function effectiveGroupId(agent: AgentConfig): string | null {
+    if (!agent.groupId) return null;
+    return $groups.some((g) => g.id === agent.groupId) ? agent.groupId : null;
+  }
+
+  function groupLabel(groupId: string | null): string {
+    if (groupId === null) return "Ungrouped";
+    return $groups.find((g) => g.id === groupId)?.name ?? "Ungrouped";
+  }
+
+  function clearRailDrag(): void {
+    draggingKind = null;
+    draggingId = null;
+    dropTarget = null;
+  }
+
+  // Drag gestures are disabled in the compact/collapsed (icon-only) rail.
+  function onAgentDragStart(e: DragEvent, agent: AgentConfig): void {
+    if (iconOnly) {
+      e.preventDefault();
+      return;
+    }
+    e.stopPropagation();
+    draggingKind = "agent";
+    draggingId = agent.id;
+    dropTarget = null;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", agent.id);
+    }
+  }
+
+  function onGroupDragStart(e: DragEvent, group: TunnelGroup): void {
+    if (iconOnly) {
+      e.preventDefault();
+      return;
+    }
+    e.stopPropagation();
+    draggingKind = "group";
+    draggingId = group.id;
+    dropTarget = null;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", group.id);
+    }
+  }
+
+  function onAgentDragOver(e: DragEvent, agent: AgentConfig): void {
+    if (iconOnly || draggingKind === null || draggingId === null) return;
+    if (draggingKind !== "agent" || agent.id === draggingId) {
+      dropTarget = null;
+      return;
+    }
+    const dragged = $agents.find((a) => a.id === draggingId);
+    if (!dragged) {
+      dropTarget = null;
+      return;
+    }
+    // Same effective group → reorder with top/bottom-half placement; another
+    // group → reassign to the target row's effective group (null = Ungrouped).
+    const reorder = effectiveGroupId(dragged) === effectiveGroupId(agent);
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    dropTarget = {
+      key: agentTargetKey(agent.id),
+      mode: reorder ? "reorder" : "assign",
+      position: reorder ? pointerDropPosition(e) : "before",
+    };
+  }
+
+  function onGroupDragOver(e: DragEvent, group: TunnelGroup): void {
+    if (iconOnly || draggingKind === null || draggingId === null) return;
+    if (draggingKind === "group") {
+      if (group.id === draggingId) {
+        dropTarget = null;
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      dropTarget = {
+        key: groupTargetKey(group.id),
+        mode: "reorder",
+        position: pointerDropPosition(e),
+      };
+      return;
+    }
+    const dragged = $agents.find((a) => a.id === draggingId);
+    // An agent dropped on its own group header is a no-op; only a different
+    // effective group is a valid reassignment target.
+    if (!dragged || effectiveGroupId(dragged) === group.id) {
+      dropTarget = null;
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    dropTarget = {
+      key: groupTargetKey(group.id),
+      mode: "assign",
+      position: "before",
+    };
+  }
+
+  function onAgentDrop(e: DragEvent, targetAgent: AgentConfig): void {
+    if (
+      iconOnly ||
+      draggingKind !== "agent" ||
+      draggingId === null ||
+      draggingId === targetAgent.id
+    ) {
+      clearRailDrag();
+      return;
+    }
+    e.preventDefault();
+    const draggedId = draggingId;
+    const dragged = $agents.find((a) => a.id === draggedId);
+    const position = dropPositionFor(agentTargetKey(targetAgent.id), "reorder");
+    clearRailDrag();
+    if (!dragged) return;
+    const fromGroup = effectiveGroupId(dragged);
+    const toGroup = effectiveGroupId(targetAgent);
+    if (fromGroup === toGroup) {
+      // Same group → reorder relative to the hovered row's top/bottom half.
+      const allIds = $agents.map((a) => a.id);
+      const next = moveIdTo(allIds, draggedId, targetAgent.id, position);
+      announce = `${dragged.name} moved ${position} ${targetAgent.name} in ${groupLabel(toGroup)}`;
+      void reorderAgents(next).catch((err) =>
+        pushToast(`Reorder failed: ${String(err)}`, { tone: "error" }),
+      );
+      return;
+    }
+    // Different group → reassign; the backend picks the order within it.
+    announce = `${dragged.name} moved to ${groupLabel(toGroup)}`;
+    void assignAgentGroup(draggedId, toGroup).catch((err) =>
+      pushToast(`Move to group failed: ${String(err)}`, { tone: "error" }),
+    );
+  }
+
+  function onGroupDrop(e: DragEvent, targetGroup: TunnelGroup): void {
+    if (iconOnly || draggingKind === null || draggingId === null) {
+      clearRailDrag();
+      return;
+    }
+    const kind = draggingKind;
+    const draggedId = draggingId;
+    if (kind === "group") {
+      if (draggedId === targetGroup.id) {
+        clearRailDrag();
+        return;
+      }
+      e.preventDefault();
+      const position = dropPositionFor(
+        groupTargetKey(targetGroup.id),
+        "reorder",
+      );
+      clearRailDrag();
+      const next = moveIdTo(
+        orderedGroupIds($groups),
+        draggedId,
+        targetGroup.id,
+        position,
+      );
+      const draggedGroup = $groups.find((g) => g.id === draggedId);
+      announce = `${draggedGroup?.name ?? "Group"} moved ${position} ${targetGroup.name}`;
+      void reorderGroups(next).catch((err) =>
+        pushToast(`Reorder failed: ${String(err)}`, { tone: "error" }),
+      );
+      return;
+    }
+    const dragged = $agents.find((a) => a.id === draggedId);
+    if (!dragged || effectiveGroupId(dragged) === targetGroup.id) {
+      clearRailDrag();
+      return;
+    }
+    e.preventDefault();
+    clearRailDrag();
+    announce = `${dragged.name} moved to ${targetGroup.name}`;
+    void assignAgentGroup(draggedId, targetGroup.id).catch((err) =>
+      pushToast(`Move to group failed: ${String(err)}`, { tone: "error" }),
+    );
+  }
+
+  // Dedicated Ungrouped drop zone — Ungrouped has no group header row, so
+  // this is the way to drag an agent out when no Ungrouped agent row exists
+  // to drop onto, and it makes the Ungrouped target explicit either way.
+  function onUngroupedDragOver(e: DragEvent): void {
+    if (iconOnly || draggingKind !== "agent" || draggingId === null) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    dropTarget = {
+      key: UNGROUPED_TARGET_KEY,
+      mode: "assign",
+      position: "before",
+    };
+  }
+
+  function onUngroupedDrop(e: DragEvent): void {
+    if (iconOnly || draggingKind !== "agent" || draggingId === null) {
+      clearRailDrag();
+      return;
+    }
+    e.preventDefault();
+    const draggedId = draggingId;
+    const dragged = $agents.find((a) => a.id === draggedId);
+    clearRailDrag();
+    if (!dragged) return;
+    announce = `${dragged.name} moved to Ungrouped`;
+    void assignAgentGroup(draggedId, null).catch((err) =>
+      pushToast(`Move to group failed: ${String(err)}`, { tone: "error" }),
+    );
+  }
+
+  /** Clear the hover highlight when the pointer leaves a row / the list. */
+  function onRowDragLeave(e: DragEvent, key: string): void {
+    const next = e.relatedTarget;
+    const current = e.currentTarget;
+    if (
+      next instanceof Node &&
+      current instanceof Node &&
+      current.contains(next)
+    ) {
+      return;
+    }
+    if (dropTarget !== null && dropTarget.key === key) dropTarget = null;
+  }
+
+  // Alt+Arrow swaps an agent with its adjacent sibling in the same effective
+  // group (computed over the FULL agent order, then persisted).
+  function onAgentRowKeydown(e: KeyboardEvent, agent: AgentConfig): void {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const dir = e.key === "ArrowUp" ? -1 : 1;
+    const allIds = $agents.map((a) => a.id);
+    const byId = new Map($agents.map((a) => [a.id, a] as const));
+    const groupId = effectiveGroupId(agent);
+    const siblings = allIds.filter((id) => {
+      const candidate = byId.get(id);
+      return candidate !== undefined && effectiveGroupId(candidate) === groupId;
+    });
+    const index = siblings.indexOf(agent.id);
+    const nextIndex = index + dir;
+    if (index === -1 || nextIndex < 0 || nextIndex >= siblings.length) return;
+    const targetId = siblings[nextIndex];
+    if (targetId === undefined) return;
+    announce = `${agent.name} moved to position ${nextIndex + 1} of ${siblings.length} in ${groupLabel(groupId)}`;
+    void reorderAgents(swapIds(allIds, agent.id, targetId)).catch((err) =>
+      pushToast(`Reorder failed: ${String(err)}`, { tone: "error" }),
+    );
+  }
+
+  // Alt+Arrow swaps a group with its adjacent group in display order.
+  function onGroupRowKeydown(e: KeyboardEvent, group: TunnelGroup): void {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const dir = e.key === "ArrowUp" ? -1 : 1;
+    const groupIds = orderedGroupIds($groups);
+    const index = groupIds.indexOf(group.id);
+    const nextIndex = index + dir;
+    if (index === -1 || nextIndex < 0 || nextIndex >= groupIds.length) return;
+    const targetId = groupIds[nextIndex];
+    if (targetId === undefined) return;
+    announce = `${group.name} moved to position ${nextIndex + 1} of ${groupIds.length}`;
+    void reorderGroups(swapIds(groupIds, group.id, targetId)).catch((err) =>
+      pushToast(`Reorder failed: ${String(err)}`, { tone: "error" }),
+    );
+  }
+
   let activityTimer: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
     // Boot pre-warm runs from `main.ts` after the first hydrate lands (the
     // agents store is empty here); see `prewarmReadyAgents`.
     void refreshAgentActivity();
     activityTimer = setInterval(() => void refreshAgentActivity(), 5000);
+    if (win) {
+      void trackMaximized((max) => {
+        windowMaximized = max;
+      }).then((stop) => {
+        if (titlebarDisposed) stop();
+        else stopMaximized = stop;
+      });
+    }
   });
   onDestroy(() => {
+    titlebarDisposed = true;
+    stopMaximized?.();
+    stopMaximized = null;
     if (activityTimer !== null) clearInterval(activityTimer);
   });
 
@@ -275,11 +692,52 @@
 <svelte:window onkeydown={onKeydown} />
 
 <div class="app" class:mac>
-  {#if mac}
+  {#if customTitlebar}
     <!-- macOS: custom transparent titlebar = drag region; native traffic lights
-         sit at the left, so pad the title clear of them (spec §3). -->
-    <div class="titlebar" data-tauri-drag-region>
+         sit at the left, so pad the title clear of them (spec §3).
+         Windows: custom frameless titlebar (native decorations removed in Rust
+         setup) with app name left, active agent name centered and our own
+         window controls right. -->
+    <div class="titlebar" class:win data-tauri-drag-region>
       <span class="app-name" data-tauri-drag-region>Agent Portal</span>
+      {#if activeAgentName}
+        <span class="active-agent-title" data-tauri-drag-region
+          >{activeAgentName}</span
+        >
+      {/if}
+      {#if win}
+        <!-- Interactive controls opt out of the drag region; real <button>s are
+             clickable to Tauri's drag handler on their own too. -->
+        <div class="window-controls" data-tauri-drag-region="false">
+          <button
+            type="button"
+            class="win-btn"
+            aria-label="Minimize"
+            title="Minimize"
+            onclick={() => minimizeWindow()}
+          >
+            <Icon name="minus" size={13} />
+          </button>
+          <button
+            type="button"
+            class="win-btn"
+            aria-label={windowMaximized ? "Restore" : "Maximize"}
+            title={windowMaximized ? "Restore" : "Maximize"}
+            onclick={() => toggleMaximizeWindow()}
+          >
+            <Icon name={windowMaximized ? "restore" : "maximize"} size={13} />
+          </button>
+          <button
+            type="button"
+            class="win-btn close"
+            aria-label="Close"
+            title="Close"
+            onclick={() => closeWindow()}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -324,16 +782,32 @@
           {#each railRows as row (row.kind === "group" ? `g:${row.group.id}` : `a:${row.agent.id}`)}
             {#if row.kind === "group"}
               {@const group = row.group}
-              <li class="group-item">
+              {@const groupKey = groupTargetKey(group.id)}
+              <li
+                class="group-item"
+                class:dragging={draggingKind === "group" &&
+                  draggingId === group.id}
+                class:drop-target={isDropTargetKey(groupKey)}
+                class:drop-before={isReorderInsertion(groupKey, "before")}
+                class:drop-after={isReorderInsertion(groupKey, "after")}
+                draggable={!iconOnly}
+                ondragstart={(e) => onGroupDragStart(e, group)}
+                ondragover={(e) => onGroupDragOver(e, group)}
+                ondrop={(e) => onGroupDrop(e, group)}
+                ondragend={clearRailDrag}
+                ondragleave={(e) => onRowDragLeave(e, groupKey)}
+              >
                 <button
                   type="button"
                   class="group-row"
                   aria-expanded={!group.collapsed}
                   aria-label={`${group.name} group`}
+                  aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                   title={group.collapsed
                     ? `Expand ${group.name}`
                     : `Collapse ${group.name}`}
                   onclick={() => toggleAgentGroup(group)}
+                  onkeydown={(e) => onGroupRowKeydown(e, group)}
                 >
                   <span
                     class="group-chev"
@@ -352,6 +826,7 @@
               </li>
             {:else}
               {@const agent = row.agent}
+              {@const agentKey = agentTargetKey(agent.id)}
               {@const info = agentDot(
                 agent.id,
                 $agentLaunchState,
@@ -364,7 +839,21 @@
                     $groups.find((g) => g.id === agent.groupId)?.color ?? null,
                   )
                 : null}
-              <li class="agent-item" class:compact={iconOnly}>
+              <li
+                class="agent-item"
+                class:compact={iconOnly}
+                class:dragging={draggingKind === "agent" &&
+                  draggingId === agent.id}
+                class:drop-target={isDropTargetKey(agentKey)}
+                class:drop-before={isReorderInsertion(agentKey, "before")}
+                class:drop-after={isReorderInsertion(agentKey, "after")}
+                draggable={!iconOnly}
+                ondragstart={(e) => onAgentDragStart(e, agent)}
+                ondragover={(e) => onAgentDragOver(e, agent)}
+                ondrop={(e) => onAgentDrop(e, agent)}
+                ondragend={clearRailDrag}
+                ondragleave={(e) => onRowDragLeave(e, agentKey)}
+              >
                 <button
                   type="button"
                   class="agent-row"
@@ -372,7 +861,9 @@
                   class:compact={iconOnly}
                   aria-current={current ? "page" : undefined}
                   aria-label={`${agent.name}: ${info.label}`}
+                  aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                   title={`${agent.name} — ${info.label}`}
+                  onkeydown={(e) => onAgentRowKeydown(e, agent)}
                   onclick={() => {
                     openAgentFromRail(agent);
                     expandNav();
@@ -418,6 +909,24 @@
             <li class="agent-empty">No agents yet</li>
           {/if}
         </ul>
+
+        {#if showUngroupedDropZone}
+          <div
+            class="ungrouped-row"
+            class:drop-target={isDropTargetKey(UNGROUPED_TARGET_KEY)}
+            role="group"
+            aria-label="Move to Ungrouped"
+            ondragover={onUngroupedDragOver}
+            ondrop={onUngroupedDrop}
+            ondragleave={(e) => onRowDragLeave(e, UNGROUPED_TARGET_KEY)}
+          >
+            <span class="ungrouped-label">Ungrouped</span>
+          </div>
+        {/if}
+
+        <div class="sr-only" role="status" aria-live="polite">
+          {announce}
+        </div>
 
         {#if $activeAgentId}
           <div class="canvas-tools" class:compact={iconOnly}>
@@ -568,6 +1077,7 @@
     color: var(--text);
   }
   .titlebar {
+    position: relative;
     flex: none;
     height: var(--titlebar-h);
     display: flex;
@@ -576,11 +1086,68 @@
     padding-left: 76px;
     border-bottom: var(--border-w) solid var(--divider);
   }
+  /* Windows has no traffic lights; app name sits near the left edge. */
+  .titlebar.win {
+    padding-left: var(--sp-4);
+  }
   .app-name {
     font-size: var(--fs-body-sm);
     font-weight: 600;
     color: var(--text-2);
     pointer-events: none;
+  }
+  /* Centered active-agent label; kept clear of the left app name and traffic
+     lights. Truncates on narrow windows. */
+  .active-agent-title {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    max-width: calc(100% - 320px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-body-sm);
+    font-weight: 600;
+    color: var(--text);
+    pointer-events: none;
+  }
+
+  .window-controls {
+    margin-left: auto;
+    align-self: stretch;
+    display: flex;
+  }
+  .win-btn {
+    width: 46px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    cursor: default;
+  }
+  .win-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .win-btn:active {
+    background: var(--active);
+  }
+  .win-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+  .win-btn.close:hover {
+    background: #e81123;
+    color: #ffffff;
+  }
+  .win-btn.close:active {
+    background: #f1707a;
+    color: #ffffff;
   }
 
   .main {
@@ -811,6 +1378,63 @@
     height: 34px;
     justify-content: center;
     padding: 0;
+  }
+  /* Rail DnD states: source fades, valid target gets the accent ring + tint. */
+  .group-item.dragging,
+  .agent-item.dragging {
+    opacity: 0.6;
+  }
+  .group-item[draggable="true"] .group-row,
+  .agent-item[draggable="true"] .agent-row {
+    cursor: grab;
+  }
+  .group-item.dragging .group-row,
+  .agent-item.dragging .agent-row {
+    cursor: grabbing;
+  }
+  .group-item.drop-target .group-row,
+  .agent-item.drop-target .agent-row {
+    background: var(--accent-subtle);
+    outline: var(--border-w-emph) solid var(--accent);
+    outline-offset: -1px;
+  }
+  /* Reorder insertion line: 2px accent edge drawn with an inset shadow so
+     nothing reflows. Top half of the row = before, bottom half = after. */
+  .group-item.drop-before .group-row,
+  .agent-item.drop-before .agent-row {
+    outline: none;
+    box-shadow: inset 0 2px 0 0 var(--accent);
+  }
+  .group-item.drop-after .group-row,
+  .agent-item.drop-after .agent-row {
+    outline: none;
+    box-shadow: inset 0 -2px 0 0 var(--accent);
+  }
+  /* Explicit Ungrouped target: dim dashed label that lights up on hover. */
+  .ungrouped-row {
+    flex: none;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--sp-2);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-xs);
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    user-select: none;
+  }
+  .ungrouped-row.drop-target {
+    background: var(--accent-subtle);
+    border-color: var(--accent);
+    color: var(--text-2);
+    outline: var(--border-w-emph) solid var(--accent);
+    outline-offset: -1px;
   }
   .agent-edit {
     flex: none;
@@ -1118,5 +1742,16 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 </style>

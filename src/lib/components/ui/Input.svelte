@@ -20,6 +20,7 @@
     autocomplete?: "off" | "current-password" | "new-password" | "username";
     autofocus?: boolean;
     onkeydown?: (e: KeyboardEvent) => void;
+    onchange?: (value: string) => void;
   }
 
   let {
@@ -41,6 +42,7 @@
     autocomplete,
     autofocus = false,
     onkeydown,
+    onchange,
   }: Props = $props();
 
   const errorId = $derived(id ? `${id}-error` : undefined);
@@ -78,6 +80,7 @@
     {autocomplete}
     {value}
     oninput={(e) => (value = e.currentTarget.value)}
+    onchange={(e) => onchange?.(e.currentTarget.value)}
     {onkeydown}
   />
   {#if invalid && errorText}

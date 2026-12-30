@@ -8,6 +8,7 @@ import { settings } from "../stores/settings";
 import { importMode } from "../stores/backup";
 import { updateStatus, updateProgress } from "../stores/updater";
 import { activeView } from "../ui/view";
+import { toasts } from "../ui/toast";
 import { variables } from "../stores/variables";
 
 // Control the effective theme so the OLED toggle can be enabled (it is disabled
@@ -58,7 +59,13 @@ vi.mock("../ipc", () => ({
   updateSettings: vi.fn((s) => Promise.resolve(s)),
   exportBackup: vi.fn(() => Promise.resolve()),
   importBackup: vi.fn(() =>
-    Promise.resolve({ imported: 2, skipped: 0, replaced: true }),
+    Promise.resolve({
+      imported: 2,
+      skipped: 0,
+      replaced: true,
+      agentsImported: 0,
+      agentsSkipped: 0,
+    }),
   ),
   checkUpdate: vi.fn(() =>
     Promise.resolve({
@@ -109,6 +116,8 @@ const SETTINGS: AppSettings = {
   lastSkippedVersion: null,
   autoInstallCli: true,
   oledMode: false,
+  railAutoHide: true,
+  railAutoHideSec: 30,
 };
 
 describe("SettingsView — backup import mode", () => {
@@ -116,6 +125,7 @@ describe("SettingsView — backup import mode", () => {
     vi.clearAllMocks();
     settings.set(SETTINGS);
     importMode.set("merge");
+    toasts.set([]);
   });
 
   it("selecting Replace updates the import-mode store", async () => {
@@ -139,6 +149,103 @@ describe("SettingsView — backup import mode", () => {
     });
     await fireEvent.click(confirm);
     expect(importBackup).toHaveBeenCalledWith("/backups/tp.json", "replace");
+    await vi.waitFor(() => {
+      const list = get(toasts);
+      expect(list[list.length - 1]?.message).toBe("Imported 2 tunnels");
+    });
+  });
+
+  it("reports imported and skipped agents in the import toast", async () => {
+    vi.mocked(importBackup).mockResolvedValueOnce({
+      imported: 1,
+      skipped: 1,
+      replaced: false,
+      agentsImported: 2,
+      agentsSkipped: 1,
+    });
+    render(SettingsView);
+    await fireEvent.click(
+      screen.getByRole("button", { name: /import configuration/i }),
+    );
+    await fireEvent.click(
+      await screen.findByRole("button", { name: /^import$/i }),
+    );
+    expect(importBackup).toHaveBeenCalledWith("/backups/tp.json", "merge");
+    await vi.waitFor(() => {
+      const list = get(toasts);
+      expect(list[list.length - 1]?.message).toBe(
+        "Imported 1 tunnel, 2 agents, skipped 1 tunnel and 1 agent",
+      );
+    });
+  });
+});
+
+describe("SettingsView — auto-hide left menu (Appearance)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    settings.set(SETTINGS);
+    importMode.set("merge");
+    themeMock.effectiveTheme.set("dark");
+  });
+
+  it("toggling auto-hide patches railAutoHide", async () => {
+    render(SettingsView);
+    const toggle = screen.getByRole("switch", {
+      name: /auto-hide left menu/i,
+    });
+    expect(toggle).not.toBeDisabled();
+    await fireEvent.click(toggle);
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ railAutoHide: false }),
+    );
+  });
+
+  it("shows the wait input enabled and open when auto-hide is on", () => {
+    render(SettingsView);
+    const input = screen.getByLabelText(/auto-hide wait in seconds/i);
+    expect(input).not.toBeDisabled();
+    expect(input).toHaveValue(30);
+    expect(input.closest(".sub-options")).toHaveClass("open");
+  });
+
+  it("disables the wait input when auto-hide is off", () => {
+    settings.set({ ...SETTINGS, railAutoHide: false });
+    render(SettingsView);
+    const input = screen.getByLabelText(/auto-hide wait in seconds/i);
+    expect(input).toBeDisabled();
+    expect(input.closest(".sub-options")).not.toHaveClass("open");
+  });
+
+  it("commits a changed wait time", async () => {
+    render(SettingsView);
+    const input = screen.getByLabelText(/auto-hide wait in seconds/i);
+    await fireEvent.input(input, { target: { value: "45" } });
+    await fireEvent.change(input);
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ railAutoHideSec: 45 }),
+    );
+  });
+
+  it("clamps a wait below 1 second to 1", async () => {
+    render(SettingsView);
+    const input = screen.getByLabelText(/auto-hide wait in seconds/i);
+    await fireEvent.input(input, { target: { value: "0" } });
+    await fireEvent.change(input);
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ railAutoHideSec: 1 }),
+    );
+    expect(input).toHaveValue(1);
+  });
+
+  it("clamps a wait above 3600 seconds to 3600", async () => {
+    render(SettingsView);
+    const input = screen.getByLabelText(/auto-hide wait in seconds/i);
+    await fireEvent.input(input, { target: { value: "99999" } });
+    await fireEvent.change(input);
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ railAutoHideSec: 3600 }),
+    );
+    expect(input).toHaveValue(3600);
   });
 });
 

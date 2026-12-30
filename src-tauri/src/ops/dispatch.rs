@@ -55,6 +55,7 @@ pub const WEB_COMMANDS: &[&str] = &[
     "update_group",
     "delete_group",
     "assign_forward_group",
+    "reorder_groups",
     "start_group",
     "stop_group",
     "list_tags",
@@ -403,6 +404,10 @@ pub async fn invoke_scoped(
         "assign_forward_group" => {
             let a: AssignArgs = args(command, raw)?;
             json(groups::assign_forward_group(state, a.forward_id, a.group_id).await?)
+        }
+        "reorder_groups" => {
+            let a: ReorderArgs = args(command, raw)?;
+            json(groups::reorder(state, &a.ordered_ids).await?)
         }
         "start_group" => {
             let a: GroupIdArgs = args(command, raw)?;

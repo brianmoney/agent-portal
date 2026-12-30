@@ -49,6 +49,15 @@ pub async fn assign_forward_group(
     ops::assign_forward_group(state.inner(), forward_id, group_id).await
 }
 
+/// `reorder_groups` — drag-drop folder order; renumbers `order` 0..n.
+#[tauri::command]
+pub async fn reorder_groups(
+    state: State<'_, Arc<AppState>>,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    ops::reorder(state.inner(), &ordered_ids).await
+}
+
 #[tauri::command]
 pub async fn start_group(
     state: State<'_, Arc<AppState>>,
