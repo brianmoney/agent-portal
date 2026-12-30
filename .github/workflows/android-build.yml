@@ -1,14 +1,12 @@
 name: android-build
 
-# Build-only Android APK CI (debug, unsigned). Produces a universal APK for
-# ARM64 phones as a workflow artifact so the Android target is verified on
-# every change. Signing / Play distribution is a separate release concern.
+# Build-only Android APK CI (debug, unsigned) — SHELVED for now.
+# Android work is paused, so this no longer runs on push/pull_request (it used to
+# spend a full SDK/NDK build on every change). Kept for manual workflow_dispatch
+# only, for when Android resumes. Signing / Play distribution is a separate
+# release concern.
 
 on:
-  push:
-    branches: [master, rewrite/tauri]
-  pull_request:
-    branches: [master, rewrite/tauri]
   workflow_dispatch:
 
 concurrency:
